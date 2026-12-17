@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { Cloud, Settings, TrendingUp } from 'lucide-react';
+import { Cloud, LogOut, Settings, TrendingUp } from 'lucide-react';
 import {
   type CaptureSource,
   type CurrencyCode,
@@ -21,10 +21,15 @@ import { SummaryCards } from './components/SummaryCards';
 import { QuickCapturePanel } from './components/QuickCapturePanel';
 import { TransactionList } from './components/TransactionList';
 import { CloudSettingsModal } from './components/CloudSettingsModal';
+import { LoginScreen } from './components/LoginScreen';
+import { clearActiveSession, getActiveSessionEmail } from './services/authGate';
 
 const CURRENCY_PREF_KEY = 'flujo_finanzas_currency_v2';
 
 export default function App() {
+  const [sessionEmail, setSessionEmail] = useState<string | null>(() =>
+    getActiveSessionEmail()
+  );
   const [currency, setCurrency] = useState<CurrencyCode>(() => {
     return (localStorage.getItem(CURRENCY_PREF_KEY) as CurrencyCode) || 'PEN';
   });
@@ -134,6 +139,17 @@ export default function App() {
     [transactions]
   );
 
+  if (!sessionEmail) {
+    return (
+      <LoginScreen
+        onAuthenticated={(email) => {
+          setSessionEmail(email);
+          refreshAwsAndSync().catch(() => {});
+        }}
+      />
+    );
+  }
+
   return (
     <div className="min-h-screen bg-slate-950 text-slate-100 pb-14">
       {/* Barra superior */}
@@ -168,6 +184,19 @@ export default function App() {
                 {awsStatus.authenticated ? 'AWS Sincronizado' : 'Conectar AWS / IA'}
               </span>
               <Settings className="h-3.5 w-3.5 sm:ml-0.5 text-slate-400" />
+            </button>
+
+            <button
+              type="button"
+              onClick={async () => {
+                await clearActiveSession();
+                setSessionEmail(null);
+              }}
+              title={`Cerrar sesión (${sessionEmail})`}
+              className="inline-flex items-center gap-1.5 rounded-xl border border-slate-800 bg-slate-900 hover:border-rose-500/40 hover:text-rose-300 px-2.5 py-1.5 text-xs font-medium text-slate-300 transition cursor-pointer"
+            >
+              <LogOut className="h-3.5 w-3.5" />
+              <span className="hidden md:inline">Salir</span>
             </button>
           </div>
         </div>
