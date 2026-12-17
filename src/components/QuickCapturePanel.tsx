@@ -13,6 +13,7 @@ import {
 } from 'lucide-react';
 import {
   CATEGORIES,
+  CURRENCIES,
   type CaptureSource,
   type CurrencyCode,
   type ParsedMovementDraft,
@@ -418,8 +419,8 @@ export function QuickCapturePanel({
           {/* Input grande de monto + chips rápidos */}
           <div>
             <div className="relative flex items-center">
-              <span className="absolute left-4 text-lg font-bold text-slate-400">
-                {currency}
+              <span className="absolute left-4 text-lg font-bold text-emerald-400">
+                {CURRENCIES.find((c) => c.code === currency)?.symbol || currency}
               </span>
               <input
                 type="number"
@@ -543,7 +544,7 @@ export function QuickCapturePanel({
                 rows={2}
                 value={naturalText}
                 onChange={(e) => setNaturalText(e.target.value)}
-                placeholder='Ej: "Cobré 1200 de sueldo" o "Gasté 18.50 en café y sándwich"'
+                placeholder='Ej: "Cobré 2500 de sueldo" o "Gasté 15.50 en almuerzo"'
                 className="w-full rounded-2xl border border-slate-800 bg-slate-950 p-3.5 pr-14 text-sm text-white placeholder:text-slate-500 focus:border-emerald-500 focus:outline-none resize-none"
               />
               <button
@@ -563,10 +564,10 @@ export function QuickCapturePanel({
             {/* Ejemplos de 1 toque */}
             <div className="flex flex-wrap gap-1.5">
               {[
-                'Cobré 1500 de sueldo',
-                'Gasté 14.50 en almuerzo',
-                'Me pagaron 320 de freelance',
-                'Pagué 25 en taxi al aeropuerto',
+                'Cobré 2500 de sueldo',
+                'Gasté 15.50 en almuerzo',
+                'Me yapearon 180 de venta',
+                'Pagué 18 en taxi',
               ].map((sample) => (
                 <button
                   key={sample}

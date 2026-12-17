@@ -22,11 +22,11 @@ import { QuickCapturePanel } from './components/QuickCapturePanel';
 import { TransactionList } from './components/TransactionList';
 import { CloudSettingsModal } from './components/CloudSettingsModal';
 
-const CURRENCY_PREF_KEY = 'flujo_finanzas_currency_v1';
+const CURRENCY_PREF_KEY = 'flujo_finanzas_currency_v2';
 
 export default function App() {
   const [currency, setCurrency] = useState<CurrencyCode>(() => {
-    return (localStorage.getItem(CURRENCY_PREF_KEY) as CurrencyCode) || 'USD';
+    return (localStorage.getItem(CURRENCY_PREF_KEY) as CurrencyCode) || 'PEN';
   });
   const [periodFilter, setPeriodFilter] = useState<'MONTH' | 'ALL'>('MONTH');
   const [transactions, setTransactions] = useState<TransactionItem[]>(() =>

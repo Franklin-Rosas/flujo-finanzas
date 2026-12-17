@@ -189,7 +189,7 @@ export async function fetchCloudTransactions(): Promise<TransactionItem[]> {
         id: r.id,
         type: (r.type as 'INCOME' | 'EXPENSE') || 'EXPENSE',
         amount: r.amount,
-        currency: (r.currency as CurrencyCode) || 'USD',
+        currency: (r.currency as CurrencyCode) || 'PEN',
         category: r.category,
         description: r.description || '',
         merchant: r.merchant || undefined,

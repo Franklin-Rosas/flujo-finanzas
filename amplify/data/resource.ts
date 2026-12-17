@@ -9,7 +9,7 @@ const schema = a.schema({
     .model({
       type: a.enum(['INCOME', 'EXPENSE']),
       amount: a.float().required(),
-      currency: a.string().default('USD'),
+      currency: a.string().default('PEN'),
       category: a.string().required(),
       description: a.string(),
       merchant: a.string(),

@@ -123,7 +123,7 @@ export function parseTextLocally(text: string, defaultCurrency: CurrencyCode): P
   const clean = text.trim();
   const lower = clean.toLowerCase();
 
-  const incomePatterns = /\b(cobr[eé]|recib[ií]|ingres[oó]|sueldo|salario|quincena|me pagaron|pago recibido|vend[ií]|venta|gan[eé]|bono|reembolso|regalo|honorarios|freelance)\b/i;
+  const incomePatterns = /\b(cobr[eé]|recib[ií]|ingres[oó]|sueldo|salario|quincena|me pagaron|me yapearon|me plinearon|pago recibido|vend[ií]|venta|gan[eé]|bono|reembolso|regalo|honorarios|freelance)\b/i;
   const type: TransactionType = incomePatterns.test(lower) ? 'INCOME' : 'EXPENSE';
 
   // Extraer monto (soporta 1,250.50 o 15.50 o 15,50)

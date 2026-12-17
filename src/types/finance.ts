@@ -41,8 +41,8 @@ export interface ParsedMovementDraft {
 }
 
 export const CURRENCIES: { code: CurrencyCode; symbol: string; label: string }[] = [
-  { code: 'USD', symbol: '$', label: 'Dólares (USD)' },
   { code: 'PEN', symbol: 'S/', label: 'Soles (PEN)' },
+  { code: 'USD', symbol: '$', label: 'Dólares (USD)' },
   { code: 'MXN', symbol: '$', label: 'Pesos MX (MXN)' },
   { code: 'COP', symbol: '$', label: 'Pesos CO (COP)' },
   { code: 'CLP', symbol: '$', label: 'Pesos CL (CLP)' },
