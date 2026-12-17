@@ -1,0 +1,264 @@
+import { Amplify } from 'aws-amplify';
+import {
+  signIn,
+  signUp,
+  confirmSignUp,
+  signOut,
+  getCurrentUser,
+  fetchAuthSession,
+} from 'aws-amplify/auth';
+import { generateClient } from 'aws-amplify/data';
+import { uploadData, getUrl } from 'aws-amplify/storage';
+import type { Schema } from '../../amplify/data/resource';
+import bundledOutputs from '../amplify_outputs.json';
+import type { CurrencyCode, TransactionItem } from '../types/finance';
+
+const LOCAL_TX_KEY = 'flujo_finanzas_transactions_v1';
+const CUSTOM_AWS_CONFIG_KEY = 'flujo_finanzas_aws_outputs_v1';
+
+let isAmplifyConfigured = false;
+
+export interface AwsStatus {
+  configured: boolean;
+  authenticated: boolean;
+  userEmail?: string;
+  userId?: string;
+}
+
+function getEffectiveOutputs(): Record<string, unknown> | null {
+  try {
+    const customRaw = localStorage.getItem(CUSTOM_AWS_CONFIG_KEY);
+    if (customRaw) {
+      const parsed = JSON.parse(customRaw);
+      if (parsed && !parsed._stub && (parsed.auth || parsed.data)) {
+        return parsed;
+      }
+    }
+  } catch {
+    // ignore malformed local config
+  }
+
+  const bundled = bundledOutputs as Record<string, unknown>;
+  if (bundled && !bundled._stub && (bundled.auth || bundled.data)) {
+    return bundled;
+  }
+  return null;
+}
+
+export function initAwsAmplify(): boolean {
+  const outputs = getEffectiveOutputs();
+  if (!outputs) {
+    isAmplifyConfigured = false;
+    return false;
+  }
+  try {
+    Amplify.configure(outputs as Parameters<typeof Amplify.configure>[0]);
+    isAmplifyConfigured = true;
+    return true;
+  } catch (err) {
+    console.warn('Error configurando AWS Amplify:', err);
+    isAmplifyConfigured = false;
+    return false;
+  }
+}
+
+export function saveCustomAwsOutputs(jsonText: string): boolean {
+  const parsed = JSON.parse(jsonText);
+  if (!parsed || (!parsed.auth && !parsed.data)) {
+    throw new Error('El JSON no parece un archivo amplify_outputs.json válido.');
+  }
+  localStorage.setItem(CUSTOM_AWS_CONFIG_KEY, JSON.stringify(parsed));
+  return initAwsAmplify();
+}
+
+export function clearCustomAwsOutputs(): void {
+  localStorage.removeItem(CUSTOM_AWS_CONFIG_KEY);
+  initAwsAmplify();
+}
+
+export async function getAwsStatus(): Promise<AwsStatus> {
+  const configured = isAmplifyConfigured || initAwsAmplify();
+  if (!configured) {
+    return { configured: false, authenticated: false };
+  }
+  try {
+    const user = await getCurrentUser();
+    return {
+      configured: true,
+      authenticated: true,
+      userEmail: user.signInDetails?.loginId || user.username,
+      userId: user.userId,
+    };
+  } catch {
+    return { configured: true, authenticated: false };
+  }
+}
+
+export async function awsSignUp(email: string, password: string) {
+  return signUp({
+    username: email.trim(),
+    password,
+    options: {
+      userAttributes: { email: email.trim() },
+    },
+  });
+}
+
+export async function awsConfirmSignUp(email: string, code: string) {
+  return confirmSignUp({
+    username: email.trim(),
+    confirmationCode: code.trim(),
+  });
+}
+
+export async function awsSignIn(email: string, password: string) {
+  return signIn({
+    username: email.trim(),
+    password,
+  });
+}
+
+export async function awsSignOut() {
+  return signOut();
+}
+
+// --- Persistencia Local (Offline-First) ---
+
+export function loadLocalTransactions(): TransactionItem[] {
+  try {
+    const raw = localStorage.getItem(LOCAL_TX_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw) as TransactionItem[];
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
+
+export function saveLocalTransactions(items: TransactionItem[]): void {
+  localStorage.setItem(LOCAL_TX_KEY, JSON.stringify(items));
+}
+
+// --- Operaciones en Amazon DynamoDB y Amazon S3 ---
+
+export async function uploadReceiptToS3(dataUrl: string, fileName: string): Promise<string | undefined> {
+  const status = await getAwsStatus();
+  if (!status.configured || !status.authenticated) return undefined;
+
+  const session = await fetchAuthSession();
+  const identityId = session.identityId;
+  if (!identityId) return undefined;
+
+  const res = await fetch(dataUrl);
+  const blob = await res.blob();
+  const safeName = fileName.replace(/[^a-zA-Z0-9._-]/g, '_');
+  const path = `receipts/${identityId}/${Date.now()}_${safeName}`;
+
+  await uploadData({
+    path,
+    data: blob,
+    options: { contentType: blob.type || 'image/jpeg' },
+  }).result;
+
+  return path;
+}
+
+export async function getReceiptSignedUrl(receiptKey: string): Promise<string | undefined> {
+  try {
+    const result = await getUrl({ path: receiptKey });
+    return result.url.toString();
+  } catch {
+    return undefined;
+  }
+}
+
+export async function fetchCloudTransactions(): Promise<TransactionItem[]> {
+  const client = generateClient<Schema>();
+  const { data: records, errors } = await client.models.Transaction.list();
+  if (errors && errors.length > 0) {
+    throw new Error(errors[0].message);
+  }
+
+  const mapped: TransactionItem[] = await Promise.all(
+    records.map(async (r) => {
+      let previewUrl: string | undefined;
+      if (r.receiptKey) {
+        previewUrl = await getReceiptSignedUrl(r.receiptKey);
+      }
+      return {
+        id: r.id,
+        type: (r.type as 'INCOME' | 'EXPENSE') || 'EXPENSE',
+        amount: r.amount,
+        currency: (r.currency as CurrencyCode) || 'USD',
+        category: r.category,
+        description: r.description || '',
+        merchant: r.merchant || undefined,
+        date: r.date,
+        createdAt: r.createdAt,
+        source: (r.source as TransactionItem['source']) || 'QUICK_FORM',
+        receiptKey: r.receiptKey || undefined,
+        receiptPreview: previewUrl,
+        syncedToAws: true,
+      };
+    })
+  );
+
+  return mapped.sort((a, b) => b.date.localeCompare(a.date) || b.createdAt.localeCompare(a.createdAt));
+}
+
+export async function createCloudTransaction(tx: TransactionItem): Promise<TransactionItem> {
+  const client = generateClient<Schema>();
+  let receiptKey = tx.receiptKey;
+
+  if (!receiptKey && tx.receiptPreview && tx.receiptPreview.startsWith('data:')) {
+    receiptKey = await uploadReceiptToS3(tx.receiptPreview, `ticket_${tx.id}.jpg`);
+  }
+
+  const { data: created, errors } = await client.models.Transaction.create({
+    type: tx.type,
+    amount: tx.amount,
+    currency: tx.currency,
+    category: tx.category,
+    description: tx.description,
+    merchant: tx.merchant,
+    date: tx.date,
+    source: tx.source,
+    receiptKey,
+  });
+
+  if (errors && errors.length > 0) {
+    throw new Error(errors[0].message);
+  }
+  if (!created) {
+    throw new Error('No se recibió confirmación de DynamoDB.');
+  }
+
+  return {
+    ...tx,
+    id: created.id,
+    createdAt: created.createdAt,
+    receiptKey,
+    syncedToAws: true,
+  };
+}
+
+export async function deleteCloudTransaction(id: string): Promise<void> {
+  const client = generateClient<Schema>();
+  const { errors } = await client.models.Transaction.delete({ id });
+  if (errors && errors.length > 0) {
+    throw new Error(errors[0].message);
+  }
+}
+
+export async function syncPendingLocalToCloud(localItems: TransactionItem[]): Promise<TransactionItem[]> {
+  const status = await getAwsStatus();
+  if (!status.configured || !status.authenticated) return localItems;
+
+  const unsynced = localItems.filter((item) => !item.syncedToAws);
+  for (const item of unsynced) {
+    await createCloudTransaction(item);
+  }
+  const cloudAll = await fetchCloudTransactions();
+  saveLocalTransactions(cloudAll);
+  return cloudAll;
+}
