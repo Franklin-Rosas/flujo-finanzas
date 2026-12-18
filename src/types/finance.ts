@@ -2,7 +2,9 @@ export type TransactionType = 'INCOME' | 'EXPENSE';
 
 export type CaptureSource = 'QUICK_FORM' | 'VOICE_TEXT' | 'RECEIPT_SCAN';
 
-export type CurrencyCode = 'USD' | 'PEN' | 'MXN' | 'COP' | 'ARS' | 'CLP' | 'EUR';
+export type CurrencyCode = 'PEN' | 'USD' | 'MXN' | 'COP' | 'ARS' | 'CLP' | 'EUR';
+
+export type PaymentMethod = 'YAPE' | 'PLIN' | 'EFECTIVO' | 'TARJETA' | 'TRANSFERENCIA';
 
 export interface CategoryOption {
   id: string;
@@ -10,6 +12,24 @@ export interface CategoryOption {
   emoji: string;
   type: TransactionType;
   color: string;
+  hex: string;
+}
+
+export interface PaymentMethodOption {
+  id: PaymentMethod;
+  label: string;
+  emoji: string;
+  badgeClass: string;
+}
+
+export interface QuickTemplate {
+  id: string;
+  label: string;
+  emoji: string;
+  type: TransactionType;
+  amount: number;
+  category: string;
+  paymentMethod: PaymentMethod;
 }
 
 export interface TransactionItem {
@@ -20,6 +40,7 @@ export interface TransactionItem {
   category: string;
   description: string;
   merchant?: string;
+  paymentMethod?: PaymentMethod;
   date: string; // YYYY-MM-DD
   createdAt: string;
   source: CaptureSource;
@@ -35,10 +56,27 @@ export interface ParsedMovementDraft {
   category: string;
   description: string;
   merchant?: string;
+  paymentMethod?: PaymentMethod;
   date: string;
   confidenceNote?: string;
   usedAi: boolean;
 }
+
+export const PAYMENT_METHODS: PaymentMethodOption[] = [
+  { id: 'YAPE', label: 'Yape', emoji: '💜', badgeClass: 'bg-purple-500/20 text-purple-300 border-purple-500/30' },
+  { id: 'PLIN', label: 'Plin', emoji: '🩵', badgeClass: 'bg-cyan-500/20 text-cyan-300 border-cyan-500/30' },
+  { id: 'EFECTIVO', label: 'Efectivo', emoji: '💵', badgeClass: 'bg-emerald-500/20 text-emerald-300 border-emerald-500/30' },
+  { id: 'TARJETA', label: 'Tarjeta', emoji: '💳', badgeClass: 'bg-amber-500/20 text-amber-300 border-amber-500/30' },
+  { id: 'TRANSFERENCIA', label: 'Banco', emoji: '🏦', badgeClass: 'bg-sky-500/20 text-sky-300 border-sky-500/30' },
+];
+
+export const DEFAULT_QUICK_TEMPLATES: QuickTemplate[] = [
+  { id: 'tpl-menu', label: 'Menú / Almuerzo', emoji: '🍽️', type: 'EXPENSE', amount: 15, category: 'Alimentación', paymentMethod: 'YAPE' },
+  { id: 'tpl-taxi', label: 'Taxi / Movilidad', emoji: '🚕', type: 'EXPENSE', amount: 12, category: 'Transporte', paymentMethod: 'PLIN' },
+  { id: 'tpl-cafe', label: 'Café / Snack', emoji: '☕', type: 'EXPENSE', amount: 8, category: 'Alimentación', paymentMethod: 'YAPE' },
+  { id: 'tpl-bodega', label: 'Bodega / Compras', emoji: '🛒', type: 'EXPENSE', amount: 25, category: 'Supermercado', paymentMethod: 'EFECTIVO' },
+  { id: 'tpl-venta', label: 'Cobro rápido', emoji: '💜', type: 'INCOME', amount: 50, category: 'Ventas', paymentMethod: 'YAPE' },
+];
 
 export const CURRENCIES: { code: CurrencyCode; symbol: string; label: string }[] = [
   { code: 'PEN', symbol: 'S/', label: 'Soles (PEN)' },
@@ -52,25 +90,25 @@ export const CURRENCIES: { code: CurrencyCode; symbol: string; label: string }[]
 
 export const CATEGORIES: CategoryOption[] = [
   // Gastos
-  { id: 'Alimentación', label: 'Alimentación', emoji: '🍽️', type: 'EXPENSE', color: 'bg-orange-500/20 text-orange-300 border-orange-500/30' },
-  { id: 'Transporte', label: 'Transporte', emoji: '🚕', type: 'EXPENSE', color: 'bg-sky-500/20 text-sky-300 border-sky-500/30' },
-  { id: 'Supermercado', label: 'Supermercado', emoji: '🛒', type: 'EXPENSE', color: 'bg-amber-500/20 text-amber-300 border-amber-500/30' },
-  { id: 'Vivienda', label: 'Vivienda', emoji: '🏠', type: 'EXPENSE', color: 'bg-indigo-500/20 text-indigo-300 border-indigo-500/30' },
-  { id: 'Servicios', label: 'Servicios', emoji: '💡', type: 'EXPENSE', color: 'bg-yellow-500/20 text-yellow-300 border-yellow-500/30' },
-  { id: 'Compras', label: 'Compras', emoji: '🛍️', type: 'EXPENSE', color: 'bg-pink-500/20 text-pink-300 border-pink-500/30' },
-  { id: 'Salud', label: 'Salud', emoji: '💊', type: 'EXPENSE', color: 'bg-rose-500/20 text-rose-300 border-rose-500/30' },
-  { id: 'Ocio', label: 'Ocio', emoji: '🎬', type: 'EXPENSE', color: 'bg-purple-500/20 text-purple-300 border-purple-500/30' },
-  { id: 'Suscripciones', label: 'Suscripciones', emoji: '📱', type: 'EXPENSE', color: 'bg-cyan-500/20 text-cyan-300 border-cyan-500/30' },
-  { id: 'Otros Gastos', label: 'Otros Gastos', emoji: '📦', type: 'EXPENSE', color: 'bg-slate-500/20 text-slate-300 border-slate-500/30' },
+  { id: 'Alimentación', label: 'Alimentación', emoji: '🍽️', type: 'EXPENSE', color: 'bg-orange-500/20 text-orange-300 border-orange-500/30', hex: '#fb923c' },
+  { id: 'Transporte', label: 'Transporte', emoji: '🚕', type: 'EXPENSE', color: 'bg-sky-500/20 text-sky-300 border-sky-500/30', hex: '#38bdf8' },
+  { id: 'Supermercado', label: 'Supermercado', emoji: '🛒', type: 'EXPENSE', color: 'bg-amber-500/20 text-amber-300 border-amber-500/30', hex: '#fbbf24' },
+  { id: 'Vivienda', label: 'Vivienda', emoji: '🏠', type: 'EXPENSE', color: 'bg-indigo-500/20 text-indigo-300 border-indigo-500/30', hex: '#818cf8' },
+  { id: 'Servicios', label: 'Servicios', emoji: '💡', type: 'EXPENSE', color: 'bg-yellow-500/20 text-yellow-300 border-yellow-500/30', hex: '#facc15' },
+  { id: 'Compras', label: 'Compras', emoji: '🛍️', type: 'EXPENSE', color: 'bg-pink-500/20 text-pink-300 border-pink-500/30', hex: '#f472b6' },
+  { id: 'Salud', label: 'Salud', emoji: '💊', type: 'EXPENSE', color: 'bg-rose-500/20 text-rose-300 border-rose-500/30', hex: '#fb7185' },
+  { id: 'Ocio', label: 'Ocio', emoji: '🎬', type: 'EXPENSE', color: 'bg-purple-500/20 text-purple-300 border-purple-500/30', hex: '#c084fc' },
+  { id: 'Suscripciones', label: 'Suscripciones', emoji: '📱', type: 'EXPENSE', color: 'bg-cyan-500/20 text-cyan-300 border-cyan-500/30', hex: '#22d3ee' },
+  { id: 'Otros Gastos', label: 'Otros Gastos', emoji: '📦', type: 'EXPENSE', color: 'bg-slate-500/20 text-slate-300 border-slate-500/30', hex: '#94a3b8' },
 
   // Ingresos
-  { id: 'Sueldo', label: 'Sueldo', emoji: '💼', type: 'INCOME', color: 'bg-emerald-500/20 text-emerald-300 border-emerald-500/30' },
-  { id: 'Freelance', label: 'Freelance', emoji: '💻', type: 'INCOME', color: 'bg-teal-500/20 text-teal-300 border-teal-500/30' },
-  { id: 'Ventas', label: 'Ventas', emoji: '📈', type: 'INCOME', color: 'bg-green-500/20 text-green-300 border-green-500/30' },
-  { id: 'Inversiones', label: 'Inversiones', emoji: '🏦', type: 'INCOME', color: 'bg-lime-500/20 text-lime-300 border-lime-500/30' },
-  { id: 'Reembolso', label: 'Reembolso', emoji: '🔄', type: 'INCOME', color: 'bg-cyan-500/20 text-cyan-300 border-cyan-500/30' },
-  { id: 'Regalo', label: 'Regalo', emoji: '🎁', type: 'INCOME', color: 'bg-fuchsia-500/20 text-fuchsia-300 border-fuchsia-500/30' },
-  { id: 'Otros Ingresos', label: 'Otros Ingresos', emoji: '✨', type: 'INCOME', color: 'bg-emerald-500/20 text-emerald-300 border-emerald-500/30' },
+  { id: 'Sueldo', label: 'Sueldo', emoji: '💼', type: 'INCOME', color: 'bg-emerald-500/20 text-emerald-300 border-emerald-500/30', hex: '#34d399' },
+  { id: 'Freelance', label: 'Freelance', emoji: '💻', type: 'INCOME', color: 'bg-teal-500/20 text-teal-300 border-teal-500/30', hex: '#2dd4bf' },
+  { id: 'Ventas', label: 'Ventas', emoji: '📈', type: 'INCOME', color: 'bg-green-500/20 text-green-300 border-green-500/30', hex: '#4ade80' },
+  { id: 'Inversiones', label: 'Inversiones', emoji: '🏦', type: 'INCOME', color: 'bg-lime-500/20 text-lime-300 border-lime-500/30', hex: '#a3e635' },
+  { id: 'Reembolso', label: 'Reembolso', emoji: '🔄', type: 'INCOME', color: 'bg-cyan-500/20 text-cyan-300 border-cyan-500/30', hex: '#22d3ee' },
+  { id: 'Regalo', label: 'Regalo', emoji: '🎁', type: 'INCOME', color: 'bg-fuchsia-500/20 text-fuchsia-300 border-fuchsia-500/30', hex: '#e879f9' },
+  { id: 'Otros Ingresos', label: 'Otros Ingresos', emoji: '✨', type: 'INCOME', color: 'bg-emerald-500/20 text-emerald-300 border-emerald-500/30', hex: '#10b981' },
 ];
 
 export function getCategoryMeta(categoryName: string, type: TransactionType): CategoryOption {
@@ -83,8 +121,29 @@ export function getCategoryMeta(categoryName: string, type: TransactionType): Ca
     : CATEGORIES.find((c) => c.id === 'Otros Gastos')!;
 }
 
+export function getPaymentMethodMeta(method?: PaymentMethod): PaymentMethodOption | undefined {
+  if (!method) return undefined;
+  return PAYMENT_METHODS.find((m) => m.id === method);
+}
+
 export function todayIso(): string {
   const now = new Date();
   const offsetMs = now.getTimezoneOffset() * 60_000;
   return new Date(now.getTime() - offsetMs).toISOString().slice(0, 10);
+}
+
+export function formatMonthLabel(yyyyMm: string): string {
+  const [y, m] = yyyyMm.split('-').map(Number);
+  if (!y || !m) return yyyyMm;
+  const d = new Date(y, m - 1, 1);
+  const formatted = d.toLocaleDateString('es-PE', { month: 'long', year: 'numeric' });
+  return formatted.charAt(0).toUpperCase() + formatted.slice(1);
+}
+
+export function shiftMonth(yyyyMm: string, delta: number): string {
+  const [y, m] = yyyyMm.split('-').map(Number);
+  const d = new Date(y, m - 1 + delta, 1);
+  const ny = d.getFullYear();
+  const nm = String(d.getMonth() + 1).padStart(2, '0');
+  return `${ny}-${nm}`;
 }

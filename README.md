@@ -1,42 +1,42 @@
-# Flujo Finanzas — Control Rápido de Ingresos y Gastos (Web PWA + Móvil + AWS + Gemini IA)
+# Flujo Finanzas v2.0 — Control Inteligente de Ingresos y Gastos en Soles (`S/`)
 
-Aplicación multiplataforma (**Web App instalable PWA** para PC/celular y **App nativa Android/iOS** mediante Capacitor) diseñada para registrar **ingresos y gastos** en segundos:
+Aplicación multiplataforma (**Web App PWA instalable** en Android, iPhone y PC + **Capacitor nativo**) conectada en tiempo real a **AWS Amplify Gen 2 (`us-east-2`)** y **Gemini 4 Hydrogen IA**.
 
-1. **Formulario de 2 toques:** Elige Ingreso/Gasto, monto y categoría visual.
-2. **Texto libre o Voz con IA:** Escribe o dicta frases naturales (*"Cobré 1500 de sueldo"*, *"Gasté 14.50 en almuerzo"*).
-3. **Escaneo de Tickets / Comprobantes con IA:** Toma foto de una factura o comprobante de pago y **Gemini 4 Hydrogen** (`@google/genai`) extrae monto, tipo, fecha, comercio y categoría.
-4. **Offline-First + Nube AWS Amplify Gen 2:** Funciona de inmediato sin conexión y sincroniza entre celular y PC usando **Amazon Cognito** (Auth), **Amazon DynamoDB** (Base de datos Always Free) y **Amazon S3** (Fotos de tickets).
+### Enlaces en Producción
+- **AWS Amplify Cloud (`us-east-2`):** https://main.d3lbzzlsj01ie3.amplifyapp.com
+- **GitHub Pages Mirror:** https://franklin-rosas.github.io/flujo-finanzas/
 
 ---
 
-## 1. Ejecutar localmente (PC / Navegador)
+## Características Principales (v2.0)
+
+1. **Subida Ultra-Rápida en 1 o 2 Toques:**
+   - **Botones personalizables de 1 toque** (*Menú S/ 15*, *Taxi S/ 12*, *Café S/ 8*, *Cobro rápido*, etc.).
+   - Selector nativo de medios de pago peruanos: **💜 Yape, 🩵 Plin, 💵 Efectivo, 💳 Tarjeta y 🏦 Banco**.
+   - Notificación flotante con botón **Deshacer** para revertir al instante cualquier toque accidental.
+2. **Captura Multimodal con IA (`Gemini 4 Hydrogen`):**
+   - **Texto natural o Voz (`es-PE`):** Reconoce expresiones cotidianas (*"Me yapearon 180 de venta"*, *"Gasté 45 en Plaza Vea con tarjeta"*).
+   - **Escáner de Boletas y Capturas de Yape/Plin:** Comprime automáticamente fotos de cámara móvil (~10 MB → ~120 KB) para respuestas 5x más rápidas y ahorro de almacenamiento en **Amazon S3**.
+3. **Control Financiero Completo:**
+   - **Navegador por meses** (`< Mes anterior | Mes actual | Mes siguiente >` o *Todo el historial*).
+   - **Meta / Tope de Gasto Mensual** con cálculo automático de cuánto puedes gastar por día.
+   - **Gráfico de pulso de los últimos 7 días** (Ingresos vs. Gastos) y **Anillo Donut SVG** por categoría.
+   - **Edición completa de movimientos** sincronizada con **Amazon DynamoDB**, filtros por medio de pago e **importación/exportación CSV (Excel)**.
+4. **Arquitectura Cloud Serverless AWS (`us-east-2`):**
+   - **Amazon Cognito:** Autenticación segura por usuario.
+   - **Amazon DynamoDB + AWS AppSync:** Sincronización en tiempo real entre celular y PC con soporte *Offline-First*.
+   - **Amazon S3:** Almacenamiento privado de comprobantes.
+
+---
+
+## Desarrollo Local y Compilación Móvil
 
 ```bash
 npm install
 npm run dev
 ```
 
-Puedes agregar tu clave de **Google AI Studio (Gemini)** en `.env` (`VITE_GEMINI_API_KEY=...`) o directamente desde el botón **Conectar AWS / IA** dentro de la app.
-
----
-
-## 2. Desplegar automáticamente con GitHub + AWS Amplify Gen 2
-
-El proyecto ya incluye toda la infraestructura como código en la carpeta `amplify/` y el pipeline `amplify.yml`:
-
-1. Entra a la consola de **[AWS Amplify](https://console.aws.amazon.com/amplify/)**.
-2. Haz clic en **Create new app** -> elige **GitHub** y selecciona este repositorio (`flujo-finanzas`) y la rama `main`.
-3. AWS detectará automáticamente `amplify.yml` y desplegará en un solo paso:
-   - **Amazon Cognito** (`amplify/auth/resource.ts`)
-   - **Amazon DynamoDB + AppSync** (`amplify/data/resource.ts`)
-   - **Amazon S3** (`amplify/storage/resource.ts`)
-   - **Hosting HTTPS global** para tu Web App / PWA (instalable en iPhone, Android y PC).
-
-> Si deseas levantar un entorno de pruebas AWS desde tu PC: ejecuta `npx ampx sandbox --outputs-out-dir src` tras iniciar sesión en AWS CLI.
-
----
-
-## 3. Generar App Nativa (Android / iOS) con Capacitor
+Para generar proyecto nativo Android/iOS con Capacitor:
 
 ```bash
 npm run build
@@ -44,4 +44,3 @@ npx cap add android
 npx cap sync
 npx cap open android
 ```
-*(En Mac puedes usar `npx cap add ios && npx cap open ios` para Xcode).*

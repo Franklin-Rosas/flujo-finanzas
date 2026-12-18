@@ -11,7 +11,7 @@ import { generateClient } from 'aws-amplify/data';
 import { uploadData, getUrl } from 'aws-amplify/storage';
 import type { Schema } from '../../amplify/data/resource';
 import bundledOutputs from '../amplify_outputs.json';
-import type { CurrencyCode, TransactionItem } from '../types/finance';
+import type { CurrencyCode, PaymentMethod, TransactionItem } from '../types/finance';
 
 const LOCAL_TX_KEY = 'flujo_finanzas_transactions_v1';
 const CUSTOM_AWS_CONFIG_KEY = 'flujo_finanzas_aws_outputs_v1';
@@ -23,6 +23,33 @@ export interface AwsStatus {
   authenticated: boolean;
   userEmail?: string;
   userId?: string;
+}
+
+/**
+ * Codifica y decodifica método de pago dentro del campo `merchant` de DynamoDB
+ * (ej. "[PM:YAPE] Starbucks") para 100% compatibilidad inmediata con la tabla
+ * Transaction ya desplegada en AWS us-east-2 sin migraciones destructivas.
+ */
+function encodeMerchantWithPayment(merchant?: string, paymentMethod?: PaymentMethod): string | undefined {
+  const cleanMerchant = (merchant || '').replace(/^\[PM:[A-Z]+\]\s*/, '').trim();
+  if (!paymentMethod && !cleanMerchant) return undefined;
+  if (!paymentMethod) return cleanMerchant;
+  return cleanMerchant ? `[PM:${paymentMethod}] ${cleanMerchant}` : `[PM:${paymentMethod}]`;
+}
+
+function decodeMerchantAndPayment(rawMerchant?: string | null): {
+  merchant?: string;
+  paymentMethod?: PaymentMethod;
+} {
+  if (!rawMerchant) return {};
+  const match = rawMerchant.match(/^\[PM:(YAPE|PLIN|EFECTIVO|TARJETA|TRANSFERENCIA)\]\s*(.*)$/);
+  if (!match) {
+    return { merchant: rawMerchant };
+  }
+  return {
+    paymentMethod: match[1] as PaymentMethod,
+    merchant: match[2] ? match[2].trim() : undefined,
+  };
 }
 
 function getEffectiveOutputs(): Record<string, unknown> | null {
@@ -174,7 +201,7 @@ export async function getReceiptSignedUrl(receiptKey: string): Promise<string | 
 
 export async function fetchCloudTransactions(): Promise<TransactionItem[]> {
   const client = generateClient<Schema>();
-  const { data: records, errors } = await client.models.Transaction.list();
+  const { data: records, errors } = await client.models.Transaction.list({ limit: 1000 });
   if (errors && errors.length > 0) {
     throw new Error(errors[0].message);
   }
@@ -185,6 +212,7 @@ export async function fetchCloudTransactions(): Promise<TransactionItem[]> {
       if (r.receiptKey) {
         previewUrl = await getReceiptSignedUrl(r.receiptKey);
       }
+      const { merchant, paymentMethod } = decodeMerchantAndPayment(r.merchant);
       return {
         id: r.id,
         type: (r.type as 'INCOME' | 'EXPENSE') || 'EXPENSE',
@@ -192,7 +220,8 @@ export async function fetchCloudTransactions(): Promise<TransactionItem[]> {
         currency: (r.currency as CurrencyCode) || 'PEN',
         category: r.category,
         description: r.description || '',
-        merchant: r.merchant || undefined,
+        merchant,
+        paymentMethod,
         date: r.date,
         createdAt: r.createdAt,
         source: (r.source as TransactionItem['source']) || 'QUICK_FORM',
@@ -214,13 +243,15 @@ export async function createCloudTransaction(tx: TransactionItem): Promise<Trans
     receiptKey = await uploadReceiptToS3(tx.receiptPreview, `ticket_${tx.id}.jpg`);
   }
 
+  const encodedMerchant = encodeMerchantWithPayment(tx.merchant, tx.paymentMethod);
+
   const { data: created, errors } = await client.models.Transaction.create({
     type: tx.type,
     amount: tx.amount,
     currency: tx.currency,
     category: tx.category,
     description: tx.description,
-    merchant: tx.merchant,
+    merchant: encodedMerchant,
     date: tx.date,
     source: tx.source,
     receiptKey,
@@ -238,6 +269,36 @@ export async function createCloudTransaction(tx: TransactionItem): Promise<Trans
     id: created.id,
     createdAt: created.createdAt,
     receiptKey,
+    syncedToAws: true,
+  };
+}
+
+export async function updateCloudTransaction(tx: TransactionItem): Promise<TransactionItem> {
+  const client = generateClient<Schema>();
+  const encodedMerchant = encodeMerchantWithPayment(tx.merchant, tx.paymentMethod);
+
+  const { data: updated, errors } = await client.models.Transaction.update({
+    id: tx.id,
+    type: tx.type,
+    amount: tx.amount,
+    currency: tx.currency,
+    category: tx.category,
+    description: tx.description,
+    merchant: encodedMerchant,
+    date: tx.date,
+    source: tx.source,
+    receiptKey: tx.receiptKey,
+  });
+
+  if (errors && errors.length > 0) {
+    throw new Error(errors[0].message);
+  }
+  if (!updated) {
+    throw new Error('No se pudo actualizar en DynamoDB.');
+  }
+
+  return {
+    ...tx,
     syncedToAws: true,
   };
 }

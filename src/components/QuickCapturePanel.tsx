@@ -2,31 +2,41 @@ import { useRef, useState } from 'react';
 import { Camera as CapCamera, CameraResultType, CameraSource } from '@capacitor/camera';
 import { Capacitor } from '@capacitor/core';
 import {
+  BookmarkPlus,
   Camera,
   Check,
   Loader2,
   Mic,
   Sparkles,
   Square,
+  Trash2,
   Upload,
   Zap,
 } from 'lucide-react';
 import {
   CATEGORIES,
   CURRENCIES,
+  DEFAULT_QUICK_TEMPLATES,
+  PAYMENT_METHODS,
   type CaptureSource,
   type CurrencyCode,
   type ParsedMovementDraft,
+  type PaymentMethod,
+  type QuickTemplate,
   type TransactionType,
+  getCategoryMeta,
   todayIso,
 } from '../types/finance';
 import {
+  compressImageFile,
   extractFromNaturalText,
   extractFromReceiptImage,
   extractFromVoiceAudio,
   fileToDataUrlAndBase64,
   hasGeminiApiKey,
 } from '../services/geminiExtractor';
+
+const TEMPLATES_STORAGE_KEY = 'flujo_finanzas_quick_templates_v1';
 
 interface QuickCapturePanelProps {
   currency: CurrencyCode;
@@ -37,6 +47,7 @@ interface QuickCapturePanelProps {
     category: string;
     description: string;
     merchant?: string;
+    paymentMethod?: PaymentMethod;
     date: string;
     source: CaptureSource;
     receiptPreview?: string;
@@ -53,10 +64,26 @@ export function QuickCapturePanel({
 }: QuickCapturePanelProps) {
   const [activeTab, setActiveTab] = useState<CaptureTab>('QUICK');
 
-  // --- Estado Tab 1: Formulario Rápido (2 toques) ---
+  // --- Plantillas 1-Toque ---
+  const [templates, setTemplates] = useState<QuickTemplate[]>(() => {
+    try {
+      const raw = localStorage.getItem(TEMPLATES_STORAGE_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw) as QuickTemplate[];
+        if (Array.isArray(parsed) && parsed.length > 0) return parsed;
+      }
+    } catch {
+      // ignore
+    }
+    return DEFAULT_QUICK_TEMPLATES;
+  });
+  const [managingTemplates, setManagingTemplates] = useState(false);
+
+  // --- Estado Tab 1: Formulario Rápido ---
   const [txType, setTxType] = useState<TransactionType>('EXPENSE');
   const [amountInput, setAmountInput] = useState('');
   const [selectedCategory, setSelectedCategory] = useState('Alimentación');
+  const [paymentMethod, setPaymentMethod] = useState<PaymentMethod>('YAPE');
   const [noteInput, setNoteInput] = useState('');
   const [dateInput, setDateInput] = useState(todayIso());
   const [savingQuick, setSavingQuick] = useState(false);
@@ -70,7 +97,7 @@ export function QuickCapturePanel({
   const [draftSource, setDraftSource] = useState<CaptureSource>('VOICE_TEXT');
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
-  // --- Estado Tab 3: Foto de Ticket ---
+  // --- Estado Tab 3: Foto de Ticket / Captura Yape ---
   const [receiptPreview, setReceiptPreview] = useState<string | undefined>(undefined);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const mediaRecorderRef = useRef<MediaRecorder | null>(null);
@@ -78,6 +105,54 @@ export function QuickCapturePanel({
   const audioChunksRef = useRef<Blob[]>([]);
 
   const categoriesForType = CATEGORIES.filter((c) => c.type === txType);
+  const currencySymbol = CURRENCIES.find((c) => c.code === currency)?.symbol || currency;
+
+  function saveTemplatesList(next: QuickTemplate[]) {
+    setTemplates(next);
+    localStorage.setItem(TEMPLATES_STORAGE_KEY, JSON.stringify(next));
+  }
+
+  async function handleFireTemplate(tpl: QuickTemplate) {
+    if (managingTemplates) {
+      saveTemplatesList(templates.filter((t) => t.id !== tpl.id));
+      return;
+    }
+    setSavingQuick(true);
+    try {
+      await onAddMovement({
+        type: tpl.type,
+        amount: tpl.amount,
+        currency,
+        category: tpl.category,
+        description: tpl.label,
+        paymentMethod: tpl.paymentMethod,
+        date: todayIso(),
+        source: 'QUICK_FORM',
+      });
+    } finally {
+      setSavingQuick(false);
+    }
+  }
+
+  function handleSaveCurrentAsTemplate() {
+    const numeric = parseFloat(amountInput.replace(',', '.'));
+    if (!Number.isFinite(numeric) || numeric <= 0) {
+      setErrorMsg('Escribe primero un monto para guardarlo como botón rápido de 1 toque.');
+      return;
+    }
+    setErrorMsg(null);
+    const catMeta = getCategoryMeta(selectedCategory, txType);
+    const newTpl: QuickTemplate = {
+      id: `tpl-${Date.now()}`,
+      label: noteInput.trim() || catMeta.label,
+      emoji: catMeta.emoji,
+      type: txType,
+      amount: numeric,
+      category: selectedCategory,
+      paymentMethod,
+    };
+    saveTemplatesList([newTpl, ...templates].slice(0, 8));
+  }
 
   function handleSwitchType(nextType: TransactionType) {
     setTxType(nextType);
@@ -106,6 +181,7 @@ export function QuickCapturePanel({
         currency,
         category: selectedCategory,
         description: noteInput.trim() || selectedCategory,
+        paymentMethod,
         date: dateInput || todayIso(),
         source: 'QUICK_FORM',
       });
@@ -124,7 +200,10 @@ export function QuickCapturePanel({
     setAnalyzingAi(true);
     try {
       const parsed = await extractFromNaturalText(naturalText, currency);
-      setDraft(parsed);
+      setDraft({
+        ...parsed,
+        paymentMethod: parsed.paymentMethod || paymentMethod,
+      });
       setDraftSource('VOICE_TEXT');
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'No se pudo analizar el texto.');
@@ -133,7 +212,7 @@ export function QuickCapturePanel({
     }
   }
 
-  // --- Grabación de Voz (Gemini Audio si hay API Key, o Dictado Web Speech si no) ---
+  // --- Grabación de Voz ---
   async function handleToggleVoice() {
     setErrorMsg(null);
 
@@ -147,7 +226,6 @@ export function QuickCapturePanel({
       return;
     }
 
-    // Si tiene Gemini API Key, grabamos audio real y lo enviamos a gemini-4-hydrogen
     if (hasGeminiApiKey() && navigator.mediaDevices?.getUserMedia) {
       try {
         const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
@@ -169,7 +247,10 @@ export function QuickCapturePanel({
           try {
             const { base64, mimeType } = await fileToDataUrlAndBase64(audioBlob);
             const parsed = await extractFromVoiceAudio(base64, mimeType, currency);
-            setDraft(parsed);
+            setDraft({
+              ...parsed,
+              paymentMethod: parsed.paymentMethod || paymentMethod,
+            });
             setDraftSource('VOICE_TEXT');
           } catch (err) {
             setErrorMsg(err instanceof Error ? err.message : 'Error procesando el audio con Gemini.');
@@ -184,11 +265,10 @@ export function QuickCapturePanel({
         recorder.start();
         return;
       } catch {
-        // Si falla permiso o MediaRecorder, intentamos Web Speech abajo
+        // Fallback a Web Speech abajo
       }
     }
 
-    // Fallback gratuito sin API key: Web Speech API del navegador
     const SpeechRecognitionCtor =
       (window as unknown as Record<string, unknown>).SpeechRecognition ||
       (window as unknown as Record<string, unknown>).webkitSpeechRecognition;
@@ -200,7 +280,7 @@ export function QuickCapturePanel({
 
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     const recognition = new (SpeechRecognitionCtor as any)();
-    recognition.lang = 'es-ES';
+    recognition.lang = 'es-PE';
     recognition.interimResults = false;
     recognition.maxAlternatives = 1;
 
@@ -212,7 +292,10 @@ export function QuickCapturePanel({
         setAnalyzingAi(true);
         try {
           const parsed = await extractFromNaturalText(transcript, currency);
-          setDraft(parsed);
+          setDraft({
+            ...parsed,
+            paymentMethod: parsed.paymentMethod || paymentMethod,
+          });
           setDraftSource('VOICE_TEXT');
         } finally {
           setAnalyzingAi(false);
@@ -235,21 +318,21 @@ export function QuickCapturePanel({
     recognition.start();
   }
 
-  // --- Captura de Foto / Ticket (Capacitor nativo o Cámara/Archivo Web) ---
+  // --- Captura de Foto / Boleta / Yape comprimida ---
   async function processReceiptBase64(dataUrl: string, base64: string, mimeType: string) {
     setReceiptPreview(dataUrl);
     setErrorMsg(null);
 
     if (!hasGeminiApiKey()) {
-      // Creamos un borrador editable con la imagen adjunta y aviso amigable
       setDraft({
         type: 'EXPENSE',
         amount: 0,
         currency,
         category: 'Compras',
-        description: 'Ticket adjunto',
+        paymentMethod,
+        description: 'Comprobante adjunto',
         date: todayIso(),
-        confidenceNote: 'Foto adjuntada. Activa tu Gemini API Key en Ajustes para auto-leer el total y comercio con IA.',
+        confidenceNote: 'Comprobante comprimido y adjuntado. Activa tu Gemini API Key en Ajustes para auto-leer el monto y comercio.',
         usedAi: false,
       });
       setDraftSource('RECEIPT_SCAN');
@@ -259,10 +342,13 @@ export function QuickCapturePanel({
     setAnalyzingAi(true);
     try {
       const parsed = await extractFromReceiptImage(base64, mimeType, currency);
-      setDraft(parsed);
+      setDraft({
+        ...parsed,
+        paymentMethod: parsed.paymentMethod || paymentMethod,
+      });
       setDraftSource('RECEIPT_SCAN');
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'Error leyendo el ticket con Gemini.');
+      setErrorMsg(err instanceof Error ? err.message : 'Error leyendo el comprobante con Gemini.');
     } finally {
       setAnalyzingAi(false);
     }
@@ -273,7 +359,8 @@ export function QuickCapturePanel({
     if (Capacitor.isNativePlatform()) {
       try {
         const photo = await CapCamera.getPhoto({
-          quality: 80,
+          quality: 78,
+          width: 1280,
           allowEditing: false,
           resultType: CameraResultType.DataUrl,
           source: CameraSource.Prompt,
@@ -285,7 +372,6 @@ export function QuickCapturePanel({
         }
         return;
       } catch {
-        // Usuario canceló cámara nativa
         return;
       }
     }
@@ -295,7 +381,7 @@ export function QuickCapturePanel({
   async function handleFileSelected(e: React.ChangeEvent<HTMLInputElement>) {
     const file = e.target.files?.[0];
     if (!file) return;
-    const { dataUrl, base64, mimeType } = await fileToDataUrlAndBase64(file);
+    const { dataUrl, base64, mimeType } = await compressImageFile(file, 1280, 0.82);
     await processReceiptBase64(dataUrl, base64, mimeType);
     e.target.value = '';
   }
@@ -316,6 +402,7 @@ export function QuickCapturePanel({
         category: draft.category,
         description: draft.description,
         merchant: draft.merchant,
+        paymentMethod: draft.paymentMethod || paymentMethod,
         date: draft.date || todayIso(),
         source: draftSource,
         receiptPreview: draftSource === 'RECEIPT_SCAN' ? receiptPreview : undefined,
@@ -330,6 +417,49 @@ export function QuickCapturePanel({
 
   return (
     <section className="rounded-3xl border border-slate-800/90 bg-slate-900/75 p-5 shadow-xl">
+      {/* Barra de Favoritos de 1 Toque */}
+      {templates.length > 0 && (
+        <div className="mb-4">
+          <div className="flex items-center justify-between mb-2">
+            <span className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">
+              ⚡ Subida en 1 toque
+            </span>
+            <button
+              type="button"
+              onClick={() => setManagingTemplates(!managingTemplates)}
+              className="text-[11px] text-slate-400 hover:text-emerald-400 transition cursor-pointer"
+            >
+              {managingTemplates ? 'Listo' : 'Editar botones'}
+            </button>
+          </div>
+          <div className="flex gap-1.5 overflow-x-auto pb-1">
+            {templates.map((tpl) => (
+              <button
+                key={tpl.id}
+                type="button"
+                disabled={savingQuick}
+                onClick={() => handleFireTemplate(tpl)}
+                className={`group shrink-0 inline-flex items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-medium transition cursor-pointer ${
+                  managingTemplates
+                    ? 'border-rose-500/40 bg-rose-500/10 text-rose-200 hover:bg-rose-500/20'
+                    : tpl.type === 'INCOME'
+                    ? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-200 hover:bg-emerald-500/20'
+                    : 'border-slate-800 bg-slate-950/80 text-slate-200 hover:border-emerald-500/40 hover:bg-slate-800'
+                }`}
+              >
+                <span>{tpl.emoji}</span>
+                <span>{tpl.label}</span>
+                <span className="font-bold text-emerald-400">
+                  {currencySymbol}
+                  {tpl.amount}
+                </span>
+                {managingTemplates && <Trash2 className="h-3 w-3 text-rose-400 ml-0.5" />}
+              </button>
+            ))}
+          </div>
+        </div>
+      )}
+
       {/* Selector de los 3 modos de subida */}
       <div className="grid grid-cols-3 gap-1.5 rounded-2xl bg-slate-950/90 p-1.5 border border-slate-800/80">
         <button
@@ -377,7 +507,7 @@ export function QuickCapturePanel({
           }`}
         >
           <Camera className="h-4 w-4 shrink-0" />
-          <span>Ticket IA</span>
+          <span>Boleta / Yape</span>
         </button>
       </div>
 
@@ -387,7 +517,7 @@ export function QuickCapturePanel({
         </div>
       )}
 
-      {/* MODO 1: FORMULARIO ULTRA-RÁPIDO (2 TOQUES) */}
+      {/* MODO 1: FORMULARIO ULTRA-RÁPIDO */}
       {activeTab === 'QUICK' && (
         <form onSubmit={handleQuickSubmit} className="mt-4 space-y-4">
           {/* Switch Gasto / Ingreso */}
@@ -420,7 +550,7 @@ export function QuickCapturePanel({
           <div>
             <div className="relative flex items-center">
               <span className="absolute left-4 text-lg font-bold text-emerald-400">
-                {CURRENCIES.find((c) => c.code === currency)?.symbol || currency}
+                {currencySymbol}
               </span>
               <input
                 type="number"
@@ -430,30 +560,67 @@ export function QuickCapturePanel({
                 placeholder="0.00"
                 value={amountInput}
                 onChange={(e) => setAmountInput(e.target.value)}
-                className="w-full rounded-2xl border border-slate-800 bg-slate-950 py-3.5 pl-16 pr-4 text-2xl font-bold text-white placeholder:text-slate-600 focus:border-emerald-500 focus:outline-none"
+                className="w-full rounded-2xl border border-slate-800 bg-slate-950 py-3.5 pl-14 pr-4 text-2xl font-bold text-white placeholder:text-slate-600 focus:border-emerald-500 focus:outline-none"
                 required
               />
             </div>
-            <div className="mt-2 flex flex-wrap gap-1.5">
-              {[5, 10, 20, 50, 100].map((preset) => (
-                <button
-                  key={preset}
-                  type="button"
-                  onClick={() => addPresetAmount(preset)}
-                  className="rounded-lg border border-slate-800 bg-slate-950/80 px-2.5 py-1 text-xs font-medium text-slate-300 hover:border-slate-700 hover:bg-slate-800 cursor-pointer"
-                >
-                  +{preset}
-                </button>
-              ))}
-              {amountInput && (
-                <button
-                  type="button"
-                  onClick={() => setAmountInput('')}
-                  className="rounded-lg px-2 py-1 text-xs text-slate-500 hover:text-slate-300 cursor-pointer"
-                >
-                  Limpiar
-                </button>
-              )}
+            <div className="mt-2 flex flex-wrap items-center justify-between gap-1.5">
+              <div className="flex flex-wrap gap-1.5">
+                {[5, 10, 20, 50, 100].map((preset) => (
+                  <button
+                    key={preset}
+                    type="button"
+                    onClick={() => addPresetAmount(preset)}
+                    className="rounded-lg border border-slate-800 bg-slate-950/80 px-2.5 py-1 text-xs font-medium text-slate-300 hover:border-slate-700 hover:bg-slate-800 cursor-pointer"
+                  >
+                    +{preset}
+                  </button>
+                ))}
+                {amountInput && (
+                  <button
+                    type="button"
+                    onClick={() => setAmountInput('')}
+                    className="rounded-lg px-2 py-1 text-xs text-slate-500 hover:text-slate-300 cursor-pointer"
+                  >
+                    Limpiar
+                  </button>
+                )}
+              </div>
+
+              <button
+                type="button"
+                onClick={handleSaveCurrentAsTemplate}
+                title="Guardar como botón rápido de 1 toque"
+                className="inline-flex items-center gap-1 rounded-lg px-2 py-1 text-[11px] font-medium text-emerald-400 hover:bg-emerald-500/10 transition cursor-pointer"
+              >
+                <BookmarkPlus className="h-3.5 w-3.5" />
+                <span>Guardar favorito</span>
+              </button>
+            </div>
+          </div>
+
+          {/* Selector de Medio de Pago (Yape, Plin, Efectivo, Tarjeta, Banco) */}
+          <div>
+            <p className="text-xs font-medium text-slate-400 mb-2">Medio de pago / cobro</p>
+            <div className="grid grid-cols-5 gap-1.5">
+              {PAYMENT_METHODS.map((pm) => {
+                const active = paymentMethod === pm.id;
+                return (
+                  <button
+                    key={pm.id}
+                    type="button"
+                    onClick={() => setPaymentMethod(pm.id)}
+                    className={`flex flex-col sm:flex-row items-center justify-center gap-1 rounded-xl border py-2 px-1.5 text-[11px] font-semibold transition cursor-pointer ${
+                      active
+                        ? pm.badgeClass
+                        : 'border-slate-800 bg-slate-950/60 text-slate-400 hover:text-slate-200'
+                    }`}
+                  >
+                    <span>{pm.emoji}</span>
+                    <span>{pm.label}</span>
+                  </button>
+                );
+              })}
             </div>
           </div>
 
@@ -488,7 +655,7 @@ export function QuickCapturePanel({
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
             <input
               type="text"
-              placeholder="Nota opcional (ej. Almuerzo con cliente)"
+              placeholder="Detalle opcional (ej. Almuerzo ejecutivo)"
               value={noteInput}
               onChange={(e) => setNoteInput(e.target.value)}
               className="sm:col-span-2 rounded-xl border border-slate-800 bg-slate-950 px-3.5 py-2.5 text-sm text-white placeholder:text-slate-500 focus:border-emerald-500 focus:outline-none"
@@ -544,7 +711,7 @@ export function QuickCapturePanel({
                 rows={2}
                 value={naturalText}
                 onChange={(e) => setNaturalText(e.target.value)}
-                placeholder='Ej: "Cobré 2500 de sueldo" o "Gasté 15.50 en almuerzo"'
+                placeholder='Ej: "Me yapearon 180 de venta" o "Gasté 16.50 en almuerzo con Plin"'
                 className="w-full rounded-2xl border border-slate-800 bg-slate-950 p-3.5 pr-14 text-sm text-white placeholder:text-slate-500 focus:border-emerald-500 focus:outline-none resize-none"
               />
               <button
@@ -561,13 +728,12 @@ export function QuickCapturePanel({
               </button>
             </div>
 
-            {/* Ejemplos de 1 toque */}
             <div className="flex flex-wrap gap-1.5">
               {[
                 'Cobré 2500 de sueldo',
-                'Gasté 15.50 en almuerzo',
-                'Me yapearon 180 de venta',
-                'Pagué 18 en taxi',
+                'Yapeé 15.50 en almuerzo',
+                'Me plinearon 180 de venta',
+                'Gasté 45 en Plaza Vea con tarjeta',
               ].map((sample) => (
                 <button
                   key={sample}
@@ -601,14 +767,13 @@ export function QuickCapturePanel({
         </div>
       )}
 
-      {/* MODO 3: ESCANEO DE TICKETS / FACTURAS CON IA */}
+      {/* MODO 3: ESCANEO DE BOLETAS / CAPTURAS DE YAPE Y PLIN */}
       {activeTab === 'RECEIPT' && (
         <div className="mt-4 space-y-4">
           <input
             ref={fileInputRef}
             type="file"
             accept="image/*"
-            capture="environment"
             onChange={handleFileSelected}
             className="hidden"
           />
@@ -624,18 +789,18 @@ export function QuickCapturePanel({
                   Gemini está leyendo tu comprobante...
                 </p>
                 <p className="mt-1 text-xs text-slate-400">
-                  Extrayendo total, fecha, comercio y categoría
+                  Extrayendo monto en Soles, comercio, medio de pago y fecha
                 </p>
               </div>
             ) : receiptPreview ? (
               <div className="flex flex-col items-center">
                 <img
                   src={receiptPreview}
-                  alt="Vista previa del ticket"
+                  alt="Vista previa del comprobante"
                   className="max-h-44 rounded-xl border border-slate-800 object-contain shadow-md"
                 />
                 <span className="mt-2.5 text-xs text-emerald-400 font-medium group-hover:underline">
-                  Toca para tomar o elegir otra foto
+                  Toca para elegir otra captura o foto
                 </span>
               </div>
             ) : (
@@ -644,10 +809,10 @@ export function QuickCapturePanel({
                   <Upload className="h-7 w-7" />
                 </div>
                 <p className="mt-3 text-sm font-semibold text-white">
-                  Tomar foto o subir ticket / comprobante
+                  Subir captura de Yape / Plin o foto de boleta
                 </p>
                 <p className="mt-1 text-xs text-slate-400 max-w-xs">
-                  Funciona con facturas de compra (gastos) o comprobantes de depósito/transferencia (ingresos).
+                  Comprime la imagen automáticamente para ahorrar datos y guardarla en tu Amazon S3 privado.
                 </p>
               </>
             )}
@@ -655,7 +820,7 @@ export function QuickCapturePanel({
 
           {!hasGeminiApiKey() && (
             <div className="flex items-center justify-between rounded-xl border border-amber-500/30 bg-amber-500/10 px-3.5 py-2.5 text-xs text-amber-200">
-              <span>Activa tu clave gratuita de Gemini para lectura OCR automática.</span>
+              <span>Activa tu clave gratuita de Gemini para lectura automática de boletas y Yape.</span>
               <button
                 type="button"
                 onClick={onOpenSettings}
@@ -668,7 +833,7 @@ export function QuickCapturePanel({
         </div>
       )}
 
-      {/* TARJETA DE CONFIRMACIÓN RÁPIDA PARA TEXTO/VOZ Y TICKETS */}
+      {/* TARJETA DE CONFIRMACIÓN RÁPIDA PARA TEXTO/VOZ Y BOLETAS */}
       {draft && activeTab !== 'QUICK' && (
         <div className="mt-4 rounded-2xl border border-emerald-500/40 bg-slate-950/95 p-4 space-y-3 shadow-lg">
           <div className="flex items-center justify-between">
@@ -723,17 +888,34 @@ export function QuickCapturePanel({
             </div>
           </div>
 
-          <div className="grid grid-cols-2 gap-2.5">
+          <div className="grid grid-cols-3 gap-2">
             <div>
               <label className="block text-[11px] text-slate-400 mb-1">Categoría</label>
               <select
                 value={draft.category}
                 onChange={(e) => setDraft({ ...draft, category: e.target.value })}
-                className="w-full rounded-xl border border-slate-800 bg-slate-900 px-3 py-2 text-xs text-white"
+                className="w-full rounded-xl border border-slate-800 bg-slate-900 px-2.5 py-2 text-xs text-white"
               >
                 {CATEGORIES.filter((c) => c.type === draft.type).map((c) => (
                   <option key={c.id} value={c.id}>
                     {c.emoji} {c.label}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <div>
+              <label className="block text-[11px] text-slate-400 mb-1">Medio</label>
+              <select
+                value={draft.paymentMethod || 'YAPE'}
+                onChange={(e) =>
+                  setDraft({ ...draft, paymentMethod: e.target.value as PaymentMethod })
+                }
+                className="w-full rounded-xl border border-slate-800 bg-slate-900 px-2.5 py-2 text-xs text-white"
+              >
+                {PAYMENT_METHODS.map((pm) => (
+                  <option key={pm.id} value={pm.id}>
+                    {pm.emoji} {pm.label}
                   </option>
                 ))}
               </select>
@@ -745,7 +927,7 @@ export function QuickCapturePanel({
                 type="date"
                 value={draft.date}
                 onChange={(e) => setDraft({ ...draft, date: e.target.value })}
-                className="w-full rounded-xl border border-slate-800 bg-slate-900 px-3 py-2 text-xs text-white"
+                className="w-full rounded-xl border border-slate-800 bg-slate-900 px-2.5 py-2 text-xs text-white"
               />
             </div>
           </div>

@@ -4,6 +4,7 @@ import {
   Cloud,
   KeyRound,
   Loader2,
+  Lock,
   LogOut,
   RefreshCw,
   X,
@@ -18,10 +19,12 @@ import {
   saveCustomAwsOutputs,
 } from '../services/awsCloud';
 import { getGeminiApiKey, setGeminiApiKey } from '../services/geminiExtractor';
+import { changeLocalPassword } from '../services/authGate';
 
 interface CloudSettingsModalProps {
   open: boolean;
   onClose: () => void;
+  sessionEmail: string;
   awsStatus: AwsStatus;
   unsyncedCount: number;
   onRefreshAwsAndSync: () => Promise<void>;
@@ -30,6 +33,7 @@ interface CloudSettingsModalProps {
 export function CloudSettingsModal({
   open,
   onClose,
+  sessionEmail,
   awsStatus,
   unsyncedCount,
   onRefreshAwsAndSync,
@@ -37,9 +41,13 @@ export function CloudSettingsModal({
   const [geminiKey, setGeminiKey] = useState(getGeminiApiKey());
   const [savedGeminiMsg, setSavedGeminiMsg] = useState(false);
 
+  // Cambio de clave local
+  const [newLocalPass, setNewLocalPass] = useState('');
+  const [savedPassMsg, setSavedPassMsg] = useState<string | null>(null);
+
   // Auth form AWS Cognito
   const [authMode, setAuthMode] = useState<'SIGN_IN' | 'SIGN_UP' | 'CONFIRM'>('SIGN_IN');
-  const [email, setEmail] = useState('');
+  const [email, setEmail] = useState(sessionEmail || '');
   const [password, setPassword] = useState('');
   const [code, setCode] = useState('');
   const [busy, setBusy] = useState(false);
@@ -57,6 +65,19 @@ export function CloudSettingsModal({
     setGeminiApiKey(geminiKey);
     setSavedGeminiMsg(true);
     setTimeout(() => setSavedGeminiMsg(false), 2500);
+  }
+
+  async function handleSaveLocalPassword(e: React.FormEvent) {
+    e.preventDefault();
+    setError(null);
+    try {
+      await changeLocalPassword(sessionEmail, newLocalPass);
+      setNewLocalPass('');
+      setSavedPassMsg('Contraseña local actualizada en este dispositivo.');
+      setTimeout(() => setSavedPassMsg(null), 3000);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'No se pudo actualizar la contraseña.');
+    }
   }
 
   async function handleCognitoSubmit(e: React.FormEvent) {
@@ -97,7 +118,7 @@ export function CloudSettingsModal({
     try {
       await awsSignOut();
       await onRefreshAwsAndSync();
-      setFeedback('Sesión cerrada.');
+      setFeedback('Sesión de nube desconectada.');
     } finally {
       setBusy(false);
     }
@@ -124,11 +145,11 @@ export function CloudSettingsModal({
     >
       <div
         onClick={(e) => e.stopPropagation()}
-        className="w-full max-w-lg rounded-3xl border border-slate-800 bg-slate-900 p-6 shadow-2xl space-y-6 my-8"
+        className="w-full max-w-lg rounded-3xl border border-slate-800 bg-slate-900 p-6 shadow-2xl space-y-5 my-8"
       >
         <div className="flex items-center justify-between">
           <h2 className="text-lg font-bold text-white">
-            Ajustes de IA (Gemini) y Nube (AWS)
+            Ajustes • Nube AWS, IA y Seguridad
           </h2>
           <button
             type="button"
@@ -146,7 +167,7 @@ export function CloudSettingsModal({
             <span>1. Inteligencia Artificial — Gemini 4 Hydrogen</span>
           </div>
           <p className="text-xs text-slate-400">
-            Pega tu clave de Google AI Studio para activar el escaneo automático de fotos de tickets y comprensión directa de notas de voz. Se guarda únicamente en tu dispositivo.
+            Pega tu clave gratuita de Google AI Studio para activar la lectura automática de capturas de Yape/Plin, boletas y notas de voz.
           </p>
           <div className="flex gap-2">
             <input
@@ -175,7 +196,7 @@ export function CloudSettingsModal({
           <div className="flex items-center justify-between">
             <div className="flex items-center gap-2 text-sm font-semibold text-sky-400">
               <Cloud className="h-4 w-4" />
-              <span>2. Sincronización AWS (DynamoDB + Cognito + S3)</span>
+              <span>2. Nube AWS (`us-east-2` • DynamoDB + S3)</span>
             </div>
             <span
               className={`rounded-full px-2.5 py-0.5 text-[10px] font-bold ${
@@ -187,7 +208,7 @@ export function CloudSettingsModal({
               }`}
             >
               {awsStatus.authenticated
-                ? 'Conectado'
+                ? 'Sincronizado'
                 : awsStatus.configured
                 ? 'Listo para login'
                 : 'Modo Local'}
@@ -208,23 +229,21 @@ export function CloudSettingsModal({
           {!awsStatus.configured ? (
             <div className="space-y-3 text-xs text-slate-400">
               <p>
-                Tus ingresos y gastos ya se guardan al instante en este dispositivo. Cuando conectes el repositorio de <strong>GitHub</strong> en <strong>AWS Amplify Console</strong>, AWS desplegará automáticamente Cognito, DynamoDB y S3 usando el archivo <code>amplify.yml</code> incluido.
+                Tus movimientos se guardan localmente en este dispositivo. Puedes pegar un <code>amplify_outputs.json</code> personalizado si cambias de entorno AWS.
               </p>
               <button
                 type="button"
                 onClick={() => setShowJsonPaste(!showJsonPaste)}
                 className="text-sky-400 hover:underline font-medium cursor-pointer"
               >
-                {showJsonPaste
-                  ? 'Ocultar configuración manual'
-                  : '¿Ya ejecutaste ampx sandbox? Pegar amplify_outputs.json'}
+                {showJsonPaste ? 'Ocultar configuración manual' : 'Pegar amplify_outputs.json'}
               </button>
 
               {showJsonPaste && (
                 <form onSubmit={handleSaveCustomOutputs} className="space-y-2">
                   <textarea
                     rows={4}
-                    placeholder='Pega aquí el contenido de amplify_outputs.json...'
+                    placeholder="Pega aquí el contenido de amplify_outputs.json..."
                     value={customJson}
                     onChange={(e) => setCustomJson(e.target.value)}
                     className="w-full rounded-xl border border-slate-800 bg-slate-900 p-2.5 text-xs font-mono text-slate-200"
@@ -241,7 +260,7 @@ export function CloudSettingsModal({
           ) : awsStatus.authenticated ? (
             <div className="space-y-3">
               <p className="text-xs text-slate-300">
-                Sesión activa como <strong className="text-white">{awsStatus.userEmail}</strong>. Tus movimientos se sincronizan entre celular y PC en Amazon DynamoDB.
+                Conectado en tiempo real como <strong className="text-white">{awsStatus.userEmail}</strong> en Amazon DynamoDB y Amazon S3.
               </p>
               <div className="flex flex-wrap gap-2">
                 <button
@@ -271,7 +290,7 @@ export function CloudSettingsModal({
                   className="inline-flex items-center gap-1.5 rounded-xl border border-slate-700 bg-slate-900 hover:bg-slate-800 px-3.5 py-2 text-xs font-medium text-slate-300 cursor-pointer"
                 >
                   <LogOut className="h-3.5 w-3.5" />
-                  <span>Cerrar sesión</span>
+                  <span>Desconectar nube</span>
                 </button>
               </div>
             </div>
@@ -285,7 +304,7 @@ export function CloudSettingsModal({
                     authMode === 'SIGN_IN' ? 'text-sky-400 underline' : 'text-slate-400'
                   }`}
                 >
-                  Iniciar sesión
+                  Iniciar sesión AWS
                 </button>
                 <span className="text-slate-600">|</span>
                 <button
@@ -295,7 +314,7 @@ export function CloudSettingsModal({
                     authMode === 'SIGN_UP' ? 'text-sky-400 underline' : 'text-slate-400'
                   }`}
                 >
-                  Crear cuenta AWS
+                  Crear cuenta nueva
                 </button>
               </div>
 
@@ -313,7 +332,7 @@ export function CloudSettingsModal({
                   type="password"
                   required
                   minLength={8}
-                  placeholder="Contraseña (mín. 8 caracteres)"
+                  placeholder="Contraseña AWS Cognito"
                   value={password}
                   onChange={(e) => setPassword(e.target.value)}
                   className="w-full rounded-xl border border-slate-800 bg-slate-900 px-3 py-2 text-xs text-white"
@@ -341,7 +360,7 @@ export function CloudSettingsModal({
                       ? 'Registrarme'
                       : authMode === 'CONFIRM'
                       ? 'Confirmar código'
-                      : 'Entrar y sincronizar'}
+                      : 'Conectar y sincronizar'}
                   </span>
                 </button>
 
@@ -359,6 +378,34 @@ export function CloudSettingsModal({
             </form>
           )}
         </div>
+
+        {/* SECCIÓN 3: SEGURIDAD LOCAL */}
+        <form onSubmit={handleSaveLocalPassword} className="rounded-2xl border border-slate-800 bg-slate-950/70 p-4 space-y-2.5">
+          <div className="flex items-center gap-2 text-sm font-semibold text-slate-200">
+            <Lock className="h-4 w-4 text-slate-400" />
+            <span>3. Contraseña rápida offline (este dispositivo)</span>
+          </div>
+          <div className="flex gap-2">
+            <input
+              type="password"
+              minLength={8}
+              placeholder="Nueva contraseña offline (mín. 8 caracteres)"
+              value={newLocalPass}
+              onChange={(e) => setNewLocalPass(e.target.value)}
+              className="flex-1 rounded-xl border border-slate-800 bg-slate-900 px-3 py-2 text-xs text-white focus:border-emerald-500 focus:outline-none"
+            />
+            <button
+              type="submit"
+              disabled={newLocalPass.length < 8}
+              className="rounded-xl border border-slate-700 bg-slate-800 hover:bg-slate-700 disabled:opacity-40 px-3.5 py-2 text-xs font-semibold text-white transition cursor-pointer"
+            >
+              Actualizar
+            </button>
+          </div>
+          {savedPassMsg && (
+            <p className="text-xs text-emerald-400">{savedPassMsg}</p>
+          )}
+        </form>
       </div>
     </div>
   );
