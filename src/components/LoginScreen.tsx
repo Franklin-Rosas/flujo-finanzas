@@ -40,7 +40,7 @@ export function LoginScreen({ onAuthenticated }: LoginScreenProps) {
             <TrendingUp className="h-7 w-7 stroke-[2.5]" />
           </div>
           <h1 className="mt-4 text-2xl font-extrabold tracking-tight text-white">
-            Flujo Finanzas
+            TuFinanza
           </h1>
           <p className="mt-1 text-xs sm:text-sm text-slate-400">
             Ingresa a tu panel personal de ingresos y gastos en Soles (S/)

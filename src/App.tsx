@@ -308,7 +308,7 @@ export default function App() {
             </div>
             <div>
               <h1 className="text-base font-extrabold tracking-tight text-white leading-none">
-                Flujo Finanzas
+                TuFinanza
               </h1>
               <p className="text-[11px] text-slate-400 mt-0.5">
                 Soles (S/) • IA + AWS Cloud

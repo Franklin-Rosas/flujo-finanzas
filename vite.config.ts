@@ -35,8 +35,8 @@ export default defineConfig({
       registerType: 'autoUpdate',
       includeAssets: ['icon.svg'],
       manifest: {
-        name: 'Flujo Finanzas — Ingresos y Gastos en Soles',
-        short_name: 'Flujo',
+        name: 'TuFinanza — Ingresos y Gastos en Soles',
+        short_name: 'TuFinanza',
         description: 'Control inteligente de ingresos y gastos en Soles (S/) con botones 1-toque, Yape/Plin, voz, lectura IA de boletas y nube AWS.',
         theme_color: '#0f172a',
         background_color: '#0f172a',
