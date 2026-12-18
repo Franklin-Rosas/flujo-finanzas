@@ -1,12 +1,102 @@
 @import "tailwindcss";
 
 @layer base {
+  :root {
+    color-scheme: dark;
+  }
+
   body {
-    font-family: 'Inter', system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+    font-family: -apple-system, BlinkMacSystemFont, "SF Pro Display", "SF Pro Text",
+      "Plus Jakarta Sans", system-ui, sans-serif;
+    background-color: #06080e;
+    background-image:
+      radial-gradient(ellipse 80% 50% at 50% -15%, rgba(16, 185, 129, 0.11), transparent),
+      radial-gradient(ellipse 60% 45% at 90% 10%, rgba(56, 189, 248, 0.06), transparent);
+    background-attachment: fixed;
+    -webkit-tap-highlight-color: transparent;
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
   }
 }
 
-/* Scrollbar sutil para escritorio */
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Superficie iOS Premium Squircle con luz especular superior */
+.ios-card {
+  background: linear-gradient(180deg, rgba(20, 26, 38, 0.86) 0%, rgba(13, 17, 26, 0.92) 100%);
+  border: 1px solid rgba(255, 255, 255, 0.075);
+  box-shadow:
+    inset 0 1px 0 0 rgba(255, 255, 255, 0.09),
+    0 18px 40px -16px rgba(0, 0, 0, 0.7);
+  backdrop-filter: blur(24px);
+  -webkit-backdrop-filter: blur(24px);
+  border-radius: 26px;
+}
+
+.ios-card-hero {
+  background:
+    radial-gradient(120% 120% at 0% 0%, rgba(16, 185, 129, 0.16) 0%, transparent 55%),
+    radial-gradient(100% 100% at 100% 0%, rgba(56, 189, 248, 0.12) 0%, transparent 50%),
+    linear-gradient(165deg, rgba(24, 32, 48, 0.95) 0%, rgba(11, 15, 24, 0.98) 100%);
+  border: 1px solid rgba(255, 255, 255, 0.11);
+  box-shadow:
+    inset 0 1px 0 0 rgba(255, 255, 255, 0.16),
+    0 24px 50px -16px rgba(0, 0, 0, 0.8);
+  backdrop-filter: blur(28px);
+  -webkit-backdrop-filter: blur(28px);
+  border-radius: 30px;
+}
+
+.ios-segmented {
+  background: rgba(255, 255, 255, 0.045);
+  border: 1px solid rgba(255, 255, 255, 0.065);
+  box-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.35);
+  border-radius: 16px;
+  padding: 4px;
+}
+
+.ios-input {
+  background: rgba(7, 10, 16, 0.72);
+  border: 1px solid rgba(255, 255, 255, 0.085);
+  box-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.4);
+  transition: border-color 0.18s ease, box-shadow 0.18s ease, background-color 0.18s ease;
+}
+
+.ios-input:focus {
+  background: rgba(10, 14, 22, 0.92);
+  border-color: rgba(52, 211, 153, 0.65);
+  box-shadow: 0 0 0 3px rgba(16, 185, 129, 0.15);
+  outline: none;
+}
+
+.ios-press {
+  transition: transform 0.15s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.15s ease, background-color 0.18s ease, border-color 0.18s ease;
+}
+
+.ios-press:active:not(:disabled) {
+  transform: scale(0.965);
+}
+
+.safe-top {
+  padding-top: env(safe-area-inset-top, 0px);
+}
+
+.safe-bottom-dock {
+  padding-bottom: env(safe-area-inset-bottom, 0px);
+}
+
+/* Ocultar barra de scroll horizontal manteniendo desplazamiento táctil suave */
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+.no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}
+
+/* Scrollbar sutil en escritorio */
 ::-webkit-scrollbar {
   width: 6px;
   height: 6px;
@@ -15,6 +105,6 @@
   background: transparent;
 }
 ::-webkit-scrollbar-thumb {
-  background: rgba(148, 163, 184, 0.25);
+  background: rgba(255, 255, 255, 0.14);
   border-radius: 9999px;
 }

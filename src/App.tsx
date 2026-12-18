@@ -1,5 +1,18 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { CheckCircle2, Cloud, Download, LogOut, RotateCcw, Settings, TrendingUp } from 'lucide-react';
+import {
+  CheckCircle2,
+  Cloud,
+  Download,
+  LayoutGrid,
+  ListOrdered,
+  Loader2,
+  LogOut,
+  PlusCircle,
+  RefreshCw,
+  RotateCcw,
+  Settings,
+  TrendingUp,
+} from 'lucide-react';
 import {
   type CaptureSource,
   type CurrencyCode,
@@ -12,10 +25,12 @@ import {
   type AwsStatus,
   createCloudTransaction,
   deleteCloudTransaction,
+  fetchCloudTransactions,
   getAwsStatus,
   initAwsAmplify,
   loadLocalTransactions,
   saveLocalTransactions,
+  subscribeToCloudChanges,
   syncPendingLocalToCloud,
   updateCloudTransaction,
 } from './services/awsCloud';
@@ -24,7 +39,11 @@ import { QuickCapturePanel } from './components/QuickCapturePanel';
 import { TransactionList } from './components/TransactionList';
 import { CloudSettingsModal } from './components/CloudSettingsModal';
 import { LoginScreen } from './components/LoginScreen';
-import { clearActiveSession, getActiveSessionEmail } from './services/authGate';
+import {
+  clearActiveSession,
+  getActiveSessionEmail,
+  saveActiveSession,
+} from './services/authGate';
 
 const CURRENCY_PREF_KEY = 'flujo_finanzas_currency_v2';
 
@@ -39,10 +58,14 @@ interface ToastState {
   undoAction?: () => Promise<void>;
 }
 
+type MobileTab = 'SUMMARY' | 'CAPTURE' | 'ACTIVITY';
+
 export default function App() {
+  const [authChecking, setAuthChecking] = useState(true);
   const [sessionEmail, setSessionEmail] = useState<string | null>(() =>
     getActiveSessionEmail()
   );
+  const [mobileTab, setMobileTab] = useState<MobileTab>('CAPTURE');
   const [currency, setCurrency] = useState<CurrencyCode>(() => {
     return (localStorage.getItem(CURRENCY_PREF_KEY) as CurrencyCode) || 'PEN';
   });
@@ -55,6 +78,7 @@ export default function App() {
     configured: false,
     authenticated: false,
   });
+  const [syncingNow, setSyncingNow] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [installPrompt, setInstallPrompt] = useState<BeforeInstallPromptEvent | null>(null);
   const [toast, setToast] = useState<ToastState | null>(null);
@@ -67,7 +91,7 @@ export default function App() {
     setToast({ id: Date.now(), message, undoAction });
     toastTimerRef.current = window.setTimeout(() => {
       setToast(null);
-    }, 6000);
+    }, 5500);
   }, []);
 
   useEffect(() => {
@@ -93,24 +117,84 @@ export default function App() {
     localStorage.setItem(CURRENCY_PREF_KEY, next);
   };
 
+  /**
+   * Sincroniza bidireccionalmente: sube cualquier movimiento local pendiente
+   * y descarga los últimos movimientos de AWS DynamoDB.
+   */
   const refreshAwsAndSync = useCallback(async () => {
     initAwsAmplify();
     const status = await getAwsStatus();
     setAwsStatus(status);
+
     if (status.configured && status.authenticated) {
-      const currentLocal = loadLocalTransactions();
-      const merged = await syncPendingLocalToCloud(currentLocal);
-      setTransactions(merged);
+      setSyncingNow(true);
+      try {
+        if (status.userEmail) {
+          setSessionEmail(status.userEmail);
+          saveActiveSession(status.userEmail, true);
+        }
+        const currentLocal = loadLocalTransactions();
+        const merged = await syncPendingLocalToCloud(currentLocal);
+        setTransactions(merged);
+      } finally {
+        setSyncingNow(false);
+      }
+    } else if (status.configured && !status.authenticated && navigator.onLine) {
+      // Si AWS está configurado pero este navegador aún no tiene token Cognito activo,
+      // solicitamos login para que teléfono y laptop queden 100% enlazados a la nube.
+      setSessionEmail(null);
     }
   }, []);
 
+  // Verificación inicial al abrir la app
   useEffect(() => {
-    if (sessionEmail) {
-      refreshAwsAndSync().catch(() => {
-        // Modo offline transparente
-      });
-    }
-  }, [sessionEmail, refreshAwsAndSync]);
+    refreshAwsAndSync()
+      .catch(() => {})
+      .finally(() => setAuthChecking(false));
+  }, [refreshAwsAndSync]);
+
+  // Suscripción en tiempo real (AWS AppSync WebSockets) + auto-refresco al volver a la ventana/pestaña
+  useEffect(() => {
+    if (!awsStatus.configured || !awsStatus.authenticated) return;
+
+    const pullLatestQuietly = async () => {
+      try {
+        setSyncingNow(true);
+        const currentLocal = loadLocalTransactions();
+        const hasPending = currentLocal.some((t) => !t.syncedToAws);
+        const latest = hasPending
+          ? await syncPendingLocalToCloud(currentLocal)
+          : await fetchCloudTransactions();
+        setTransactions(latest);
+        saveLocalTransactions(latest);
+      } catch {
+        // ignore transient offline
+      } finally {
+        setSyncingNow(false);
+      }
+    };
+
+    const unsubscribeWs = subscribeToCloudChanges(() => {
+      pullLatestQuietly();
+    });
+
+    const onVisibilityOrFocus = () => {
+      if (document.visibilityState === 'visible') {
+        pullLatestQuietly();
+      }
+    };
+
+    window.addEventListener('focus', onVisibilityOrFocus);
+    window.addEventListener('online', pullLatestQuietly);
+    document.addEventListener('visibilitychange', onVisibilityOrFocus);
+
+    return () => {
+      unsubscribeWs();
+      window.removeEventListener('focus', onVisibilityOrFocus);
+      window.removeEventListener('online', pullLatestQuietly);
+      document.removeEventListener('visibilitychange', onVisibilityOrFocus);
+    };
+  }, [awsStatus.configured, awsStatus.authenticated]);
 
   const handleAddMovement = async (payload: {
     type: TransactionType;
@@ -143,7 +227,6 @@ export default function App() {
       syncedToAws: false,
     };
 
-    // Si la fecha pertenece a otro mes, cambiamos la vista a ese mes para que el usuario lo vea al instante
     const txMonth = payload.date.slice(0, 7);
     if (periodMode === 'MONTH' && txMonth !== selectedMonth) {
       setSelectedMonth(txMonth);
@@ -157,7 +240,12 @@ export default function App() {
       return nextList;
     });
 
-    if (awsStatus.configured && awsStatus.authenticated) {
+    // Consultamos estado Cognito en vivo para evitar cierres desactualizados recién iniciado sesión
+    const liveStatus = await getAwsStatus();
+    setAwsStatus(liveStatus);
+
+    if (liveStatus.configured && liveStatus.authenticated) {
+      setSyncingNow(true);
       try {
         const savedCloud = await createCloudTransaction(newTx);
         finalId = savedCloud.id;
@@ -167,20 +255,23 @@ export default function App() {
           return updated;
         });
       } catch (err) {
-        console.warn('Guardado local OK; pendiente sincronizar con AWS:', err);
+        console.warn('Guardado local OK; se sincronizará al recuperar red:', err);
+      } finally {
+        setSyncingNow(false);
       }
     }
 
     const labelTipo = payload.type === 'INCOME' ? 'Ingreso' : 'Gasto';
     showToast(
-      `${labelTipo} de ${formatMoney(payload.amount, payload.currency)} registrado`,
+      `${labelTipo} • ${formatMoney(payload.amount, payload.currency)}`,
       async () => {
         setTransactions((prev) => {
           const remaining = prev.filter((t) => t.id !== finalId && t.id !== tempId);
           saveLocalTransactions(remaining);
           return remaining;
         });
-        if (awsStatus.configured && awsStatus.authenticated) {
+        const st = await getAwsStatus();
+        if (st.configured && st.authenticated) {
           try {
             await deleteCloudTransaction(finalId);
           } catch {
@@ -200,7 +291,9 @@ export default function App() {
       return nextList;
     });
 
-    if (updatedItem.syncedToAws && awsStatus.configured && awsStatus.authenticated) {
+    const liveStatus = await getAwsStatus();
+    if (updatedItem.syncedToAws && liveStatus.configured && liveStatus.authenticated) {
+      setSyncingNow(true);
       try {
         const saved = await updateCloudTransaction(updatedItem);
         setTransactions((prev) => {
@@ -210,6 +303,8 @@ export default function App() {
         });
       } catch (err) {
         console.warn('No se pudo actualizar en DynamoDB:', err);
+      } finally {
+        setSyncingNow(false);
       }
     }
     showToast('Movimiento actualizado');
@@ -225,11 +320,15 @@ export default function App() {
       return remaining;
     });
 
-    if (deletedItem.syncedToAws && awsStatus.configured && awsStatus.authenticated) {
+    const liveStatus = await getAwsStatus();
+    if (deletedItem.syncedToAws && liveStatus.configured && liveStatus.authenticated) {
+      setSyncingNow(true);
       try {
         await deleteCloudTransaction(id);
       } catch (err) {
         console.warn('No se pudo eliminar en DynamoDB:', err);
+      } finally {
+        setSyncingNow(false);
       }
     }
 
@@ -266,12 +365,16 @@ export default function App() {
     saveLocalTransactions(mergedLocal);
     showToast(`${createdLocal.length} movimientos importados`);
 
-    if (awsStatus.configured && awsStatus.authenticated) {
+    const liveStatus = await getAwsStatus();
+    if (liveStatus.configured && liveStatus.authenticated) {
+      setSyncingNow(true);
       try {
         const synced = await syncPendingLocalToCloud(mergedLocal);
         setTransactions(synced);
       } catch (err) {
         console.warn('Error sincronizando lote importado:', err);
+      } finally {
+        setSyncingNow(false);
       }
     }
   };
@@ -286,6 +389,15 @@ export default function App() {
     [transactions]
   );
 
+  if (authChecking) {
+    return (
+      <div className="min-h-screen flex flex-col items-center justify-center gap-3 text-slate-400">
+        <Loader2 className="h-7 w-7 animate-spin text-emerald-400" />
+        <span className="text-xs font-medium">Sincronizando con AWS Cloud...</span>
+      </div>
+    );
+  }
+
   if (!sessionEmail) {
     return (
       <LoginScreen
@@ -298,21 +410,42 @@ export default function App() {
   }
 
   return (
-    <div className="min-h-screen bg-slate-950 text-slate-100 pb-20">
-      {/* Barra superior */}
-      <header className="sticky top-0 z-30 border-b border-slate-800/80 bg-slate-950/85 backdrop-blur-md">
-        <div className="mx-auto flex max-w-5xl items-center justify-between px-4 py-3.5">
-          <div className="flex items-center gap-2.5">
-            <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-gradient-to-tr from-emerald-500 to-teal-400 text-slate-950 shadow-md shadow-emerald-500/20">
+    <div className="min-h-screen pb-28 lg:pb-16">
+      {/* Barra superior translúcida estilo iOS Navigation Bar */}
+      <header className="sticky top-0 z-30 safe-top border-b border-white/[0.07] bg-[#06080e]/75 backdrop-blur-2xl">
+        <div className="mx-auto flex max-w-6xl items-center justify-between px-4 sm:px-6 py-3.5">
+          <div className="flex items-center gap-3">
+            <div className="flex h-10 w-10 items-center justify-center rounded-[14px] bg-gradient-to-b from-emerald-400 to-emerald-600 text-slate-950 shadow-lg shadow-emerald-500/20 border border-white/20">
               <TrendingUp className="h-5 w-5 stroke-[2.5]" />
             </div>
             <div>
-              <h1 className="text-base font-extrabold tracking-tight text-white leading-none">
+              <h1 className="text-[17px] font-extrabold tracking-[-0.025em] text-white leading-none">
                 TuFinanza
               </h1>
-              <p className="text-[11px] text-slate-400 mt-0.5">
-                Soles (S/) • IA + AWS Cloud
-              </p>
+              <button
+                type="button"
+                onClick={() => refreshAwsAndSync()}
+                title="Toca para sincronizar ahora con AWS"
+                className="mt-1 inline-flex items-center gap-1.5 text-[11px] font-medium text-slate-400 hover:text-emerald-300 transition cursor-pointer"
+              >
+                <span
+                  className={`h-1.5 w-1.5 rounded-full ${
+                    syncingNow
+                      ? 'bg-sky-400 animate-ping'
+                      : awsStatus.authenticated
+                      ? 'bg-emerald-400'
+                      : 'bg-amber-400'
+                  }`}
+                />
+                <span>
+                  {syncingNow
+                    ? 'Sincronizando nube...'
+                    : awsStatus.authenticated
+                    ? 'AWS en tiempo real'
+                    : 'Modo offline'}
+                </span>
+                <RefreshCw className={`h-2.5 w-2.5 ${syncingNow ? 'animate-spin text-sky-400' : ''}`} />
+              </button>
             </div>
           </div>
 
@@ -321,27 +454,21 @@ export default function App() {
               <button
                 type="button"
                 onClick={handleInstallPwa}
-                className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 px-3 py-1.5 text-xs font-bold text-slate-950 shadow-sm transition cursor-pointer"
+                className="ios-press inline-flex items-center gap-1.5 rounded-full bg-white text-slate-950 px-3.5 py-1.5 text-xs font-bold shadow-sm cursor-pointer"
               >
                 <Download className="h-3.5 w-3.5" />
-                <span className="hidden sm:inline">Instalar App</span>
+                <span className="hidden sm:inline">Instalar</span>
               </button>
             )}
 
             <button
               type="button"
               onClick={() => setSettingsOpen(true)}
-              className={`inline-flex items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-semibold transition cursor-pointer ${
-                awsStatus.authenticated
-                  ? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-300'
-                  : 'border-slate-800 bg-slate-900 text-slate-300 hover:border-slate-700'
-              }`}
+              className="ios-press inline-flex items-center gap-1.5 rounded-full border border-white/[0.09] bg-white/[0.05] hover:bg-white/[0.1] px-3 py-1.5 text-xs font-semibold text-slate-200 cursor-pointer"
             >
-              <Cloud className="h-3.5 w-3.5" />
-              <span className="hidden sm:inline">
-                {awsStatus.authenticated ? 'AWS Sincronizado' : 'Ajustes AWS / IA'}
-              </span>
-              <Settings className="h-3.5 w-3.5 sm:ml-0.5 text-slate-400" />
+              <Cloud className={`h-3.5 w-3.5 ${awsStatus.authenticated ? 'text-emerald-400' : 'text-amber-300'}`} />
+              <span className="hidden sm:inline">Ajustes</span>
+              <Settings className="h-3.5 w-3.5 text-slate-400" />
             </button>
 
             <button
@@ -351,18 +478,23 @@ export default function App() {
                 setSessionEmail(null);
               }}
               title={`Cerrar sesión (${sessionEmail})`}
-              className="inline-flex items-center gap-1.5 rounded-xl border border-slate-800 bg-slate-900 hover:border-rose-500/40 hover:text-rose-300 px-2.5 py-1.5 text-xs font-medium text-slate-300 transition cursor-pointer"
+              className="ios-press inline-flex items-center justify-center rounded-full border border-white/[0.09] bg-white/[0.05] hover:border-rose-500/40 hover:text-rose-300 h-8 w-8 sm:w-auto sm:px-3 text-xs font-semibold text-slate-300 cursor-pointer"
             >
               <LogOut className="h-3.5 w-3.5" />
-              <span className="hidden md:inline">Salir</span>
+              <span className="hidden sm:inline sm:ml-1.5">Salir</span>
             </button>
           </div>
         </div>
       </header>
 
-      {/* Layout principal adaptable: 1 columna en móvil, 2 columnas en PC */}
-      <main className="mx-auto max-w-5xl px-4 pt-5 grid grid-cols-1 lg:grid-cols-12 gap-6">
-        <div className="lg:col-span-5 space-y-6">
+      {/* Layout Principal: Vistas nativas por Tab en iPhone/Móvil y Bento Grid 2 columnas en Laptop */}
+      <main className="mx-auto max-w-6xl px-4 sm:px-6 pt-5 grid grid-cols-1 lg:grid-cols-12 gap-6">
+        {/* Columna Izquierda (Balance, Meta y Gráficos) */}
+        <div
+          className={`lg:col-span-5 space-y-5 ${
+            mobileTab === 'SUMMARY' ? 'block' : 'hidden lg:block'
+          }`}
+        >
           <SummaryCards
             transactions={visibleTransactions}
             allTransactions={transactions}
@@ -375,28 +507,95 @@ export default function App() {
           />
         </div>
 
+        {/* Columna Derecha (Captura Rápida + Actividad Agrupada) */}
         <div className="lg:col-span-7 space-y-6">
-          <QuickCapturePanel
-            currency={currency}
-            onAddMovement={handleAddMovement}
-            onOpenSettings={() => setSettingsOpen(true)}
-          />
+          {/* En móvil mostramos un mini resumen compacto de Balance encima de Registrar */}
+          {mobileTab === 'CAPTURE' && (
+            <div className="lg:hidden ios-card px-4 py-3 flex items-center justify-between">
+              <div>
+                <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
+                  Balance del periodo
+                </span>
+                <p className="text-lg font-extrabold tracking-[-0.02em] text-white tabular-nums">
+                  {formatMoney(
+                    visibleTransactions.reduce(
+                      (acc, t) => acc + (t.type === 'INCOME' ? t.amount : -t.amount),
+                      0
+                    ),
+                    currency
+                  )}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setMobileTab('SUMMARY')}
+                className="ios-press rounded-full bg-white/[0.07] px-3 py-1.5 text-xs font-semibold text-emerald-300 cursor-pointer"
+              >
+                Ver análisis →
+              </button>
+            </div>
+          )}
 
-          <TransactionList
-            transactions={visibleTransactions}
-            currency={currency}
-            onUpdate={handleUpdateMovement}
-            onDelete={handleDeleteMovement}
-            onImportBatch={handleImportBatch}
-          />
+          <div className={mobileTab === 'CAPTURE' ? 'block' : 'hidden lg:block'}>
+            <QuickCapturePanel
+              currency={currency}
+              onAddMovement={handleAddMovement}
+              onOpenSettings={() => setSettingsOpen(true)}
+            />
+
+            {/* Vista previa compacta de los últimos 3 movimientos solo en móvil dentro de Registrar */}
+            {visibleTransactions.length > 0 && (
+              <div className="mt-4 lg:hidden ios-card p-4">
+                <div className="flex items-center justify-between mb-2.5">
+                  <span className="text-[11px] font-bold uppercase tracking-wider text-slate-400">
+                    Recientes
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setMobileTab('ACTIVITY')}
+                    className="text-xs font-semibold text-emerald-400 cursor-pointer"
+                  >
+                    Ver todos ({visibleTransactions.length}) →
+                  </button>
+                </div>
+                <div className="divide-y divide-white/[0.06]">
+                  {visibleTransactions.slice(0, 3).map((t) => (
+                    <div key={t.id} className="flex items-center justify-between py-2 text-xs">
+                      <span className="font-medium text-slate-200 truncate pr-3">
+                        {t.description}
+                      </span>
+                      <span
+                        className={`font-bold tabular-nums shrink-0 ${
+                          t.type === 'INCOME' ? 'text-emerald-400' : 'text-white'
+                        }`}
+                      >
+                        {t.type === 'INCOME' ? '+' : '−'}
+                        {formatMoney(t.amount, t.currency || currency)}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+          </div>
+
+          <div className={mobileTab === 'ACTIVITY' ? 'block' : 'hidden lg:block'}>
+            <TransactionList
+              transactions={visibleTransactions}
+              currency={currency}
+              onUpdate={handleUpdateMovement}
+              onDelete={handleDeleteMovement}
+              onImportBatch={handleImportBatch}
+            />
+          </div>
         </div>
       </main>
 
-      {/* Toast flotante con opción Deshacer */}
+      {/* Toast estilo Dynamic Island iOS con Deshacer */}
       {toast && (
-        <div className="fixed bottom-5 left-1/2 -translate-x-1/2 z-40 flex items-center gap-3 rounded-2xl border border-slate-700/90 bg-slate-900/95 px-4 py-3 text-xs font-medium text-white shadow-2xl backdrop-blur-md">
+        <div className="fixed bottom-24 lg:bottom-6 left-1/2 -translate-x-1/2 z-40 flex items-center gap-3 rounded-full border border-white/15 bg-[#111723]/95 px-4 py-2.5 text-xs font-semibold text-white shadow-2xl backdrop-blur-2xl">
           <CheckCircle2 className="h-4 w-4 text-emerald-400 shrink-0" />
-          <span>{toast.message}</span>
+          <span className="tabular-nums">{toast.message}</span>
           {toast.undoAction && (
             <button
               type="button"
@@ -405,7 +604,7 @@ export default function App() {
                 setToast(null);
                 if (fn) await fn();
               }}
-              className="inline-flex items-center gap-1 rounded-lg bg-slate-800 hover:bg-slate-700 px-2.5 py-1 font-bold text-emerald-400 transition cursor-pointer"
+              className="ios-press inline-flex items-center gap-1 rounded-full bg-white/10 hover:bg-white/20 px-3 py-1 font-bold text-emerald-300 cursor-pointer"
             >
               <RotateCcw className="h-3 w-3" />
               Deshacer
@@ -413,6 +612,44 @@ export default function App() {
           )}
         </div>
       )}
+
+      {/* Barra Inferior Translúcida Estilo iPhone (UITabBar) solo en móvil/tablet vertical */}
+      <nav className="lg:hidden fixed bottom-0 inset-x-0 z-30 safe-bottom-dock border-t border-white/[0.08] bg-[#090d15]/85 backdrop-blur-2xl">
+        <div className="mx-auto grid max-w-md grid-cols-3 px-4 py-2">
+          <button
+            type="button"
+            onClick={() => setMobileTab('SUMMARY')}
+            className={`ios-press flex flex-col items-center justify-center gap-1 py-1 cursor-pointer ${
+              mobileTab === 'SUMMARY' ? 'text-emerald-400' : 'text-slate-400'
+            }`}
+          >
+            <LayoutGrid className="h-5 w-5" />
+            <span className="text-[10px] font-bold">Resumen</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setMobileTab('CAPTURE')}
+            className={`ios-press flex flex-col items-center justify-center gap-1 py-1 cursor-pointer ${
+              mobileTab === 'CAPTURE' ? 'text-emerald-400' : 'text-slate-400'
+            }`}
+          >
+            <PlusCircle className="h-5 w-5" />
+            <span className="text-[10px] font-bold">Registrar</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setMobileTab('ACTIVITY')}
+            className={`ios-press relative flex flex-col items-center justify-center gap-1 py-1 cursor-pointer ${
+              mobileTab === 'ACTIVITY' ? 'text-emerald-400' : 'text-slate-400'
+            }`}
+          >
+            <ListOrdered className="h-5 w-5" />
+            <span className="text-[10px] font-bold">Actividad</span>
+          </button>
+        </div>
+      </nav>
 
       <CloudSettingsModal
         open={settingsOpen}

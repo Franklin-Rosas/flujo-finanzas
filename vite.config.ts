@@ -34,12 +34,17 @@ export default defineConfig({
     VitePWA({
       registerType: 'autoUpdate',
       includeAssets: ['icon.svg'],
+      workbox: {
+        skipWaiting: true,
+        clientsClaim: true,
+        cleanupOutdatedCaches: true,
+      },
       manifest: {
         name: 'TuFinanza — Ingresos y Gastos en Soles',
         short_name: 'TuFinanza',
-        description: 'Control inteligente de ingresos y gastos en Soles (S/) con botones 1-toque, Yape/Plin, voz, lectura IA de boletas y nube AWS.',
-        theme_color: '#0f172a',
-        background_color: '#0f172a',
+        description: 'Control premium de ingresos y gastos en Soles (S/) con sincronización AWS en tiempo real.',
+        theme_color: '#06080e',
+        background_color: '#06080e',
         display: 'standalone',
         orientation: 'portrait',
         start_url: './',

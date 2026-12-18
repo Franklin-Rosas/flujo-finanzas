@@ -28,7 +28,7 @@ export interface AwsStatus {
 /**
  * Codifica y decodifica método de pago dentro del campo `merchant` de DynamoDB
  * (ej. "[PM:YAPE] Starbucks") para 100% compatibilidad inmediata con la tabla
- * Transaction ya desplegada en AWS us-east-2 sin migraciones destructivas.
+ * Transaction desplegada en AWS us-east-2.
  */
 function encodeMerchantWithPayment(merchant?: string, paymentMethod?: PaymentMethod): string | undefined {
   const cleanMerchant = (merchant || '').replace(/^\[PM:[A-Z]+\]\s*/, '').trim();
@@ -79,8 +79,10 @@ export function initAwsAmplify(): boolean {
     return false;
   }
   try {
-    Amplify.configure(outputs as Parameters<typeof Amplify.configure>[0]);
-    isAmplifyConfigured = true;
+    if (!isAmplifyConfigured) {
+      Amplify.configure(outputs as Parameters<typeof Amplify.configure>[0]);
+      isAmplifyConfigured = true;
+    }
     return true;
   } catch (err) {
     console.warn('Error configurando AWS Amplify:', err);
@@ -95,11 +97,13 @@ export function saveCustomAwsOutputs(jsonText: string): boolean {
     throw new Error('El JSON no parece un archivo amplify_outputs.json válido.');
   }
   localStorage.setItem(CUSTOM_AWS_CONFIG_KEY, JSON.stringify(parsed));
+  isAmplifyConfigured = false;
   return initAwsAmplify();
 }
 
 export function clearCustomAwsOutputs(): void {
   localStorage.removeItem(CUSTOM_AWS_CONFIG_KEY);
+  isAmplifyConfigured = false;
   initAwsAmplify();
 }
 
@@ -110,6 +114,10 @@ export async function getAwsStatus(): Promise<AwsStatus> {
   }
   try {
     const user = await getCurrentUser();
+    const session = await fetchAuthSession();
+    if (!session.tokens) {
+      return { configured: true, authenticated: false };
+    }
     return {
       configured: true,
       authenticated: true,
@@ -122,6 +130,7 @@ export async function getAwsStatus(): Promise<AwsStatus> {
 }
 
 export async function awsSignUp(email: string, password: string) {
+  initAwsAmplify();
   return signUp({
     username: email.trim(),
     password,
@@ -132,6 +141,7 @@ export async function awsSignUp(email: string, password: string) {
 }
 
 export async function awsConfirmSignUp(email: string, code: string) {
+  initAwsAmplify();
   return confirmSignUp({
     username: email.trim(),
     confirmationCode: code.trim(),
@@ -139,6 +149,7 @@ export async function awsConfirmSignUp(email: string, code: string) {
 }
 
 export async function awsSignIn(email: string, password: string) {
+  initAwsAmplify();
   return signIn({
     username: email.trim(),
     password,
@@ -146,6 +157,7 @@ export async function awsSignIn(email: string, password: string) {
 }
 
 export async function awsSignOut() {
+  initAwsAmplify();
   return signOut();
 }
 
@@ -199,43 +211,44 @@ export async function getReceiptSignedUrl(receiptKey: string): Promise<string | 
   }
 }
 
+async function mapCloudRecord(r: Schema['Transaction']['type']): Promise<TransactionItem> {
+  let previewUrl: string | undefined;
+  if (r.receiptKey) {
+    previewUrl = await getReceiptSignedUrl(r.receiptKey);
+  }
+  const { merchant, paymentMethod } = decodeMerchantAndPayment(r.merchant);
+  return {
+    id: r.id,
+    type: (r.type as 'INCOME' | 'EXPENSE') || 'EXPENSE',
+    amount: r.amount,
+    currency: (r.currency as CurrencyCode) || 'PEN',
+    category: r.category,
+    description: r.description || '',
+    merchant,
+    paymentMethod,
+    date: r.date,
+    createdAt: r.createdAt,
+    source: (r.source as TransactionItem['source']) || 'QUICK_FORM',
+    receiptKey: r.receiptKey || undefined,
+    receiptPreview: previewUrl,
+    syncedToAws: true,
+  };
+}
+
 export async function fetchCloudTransactions(): Promise<TransactionItem[]> {
+  initAwsAmplify();
   const client = generateClient<Schema>();
   const { data: records, errors } = await client.models.Transaction.list({ limit: 1000 });
   if (errors && errors.length > 0) {
     throw new Error(errors[0].message);
   }
 
-  const mapped: TransactionItem[] = await Promise.all(
-    records.map(async (r) => {
-      let previewUrl: string | undefined;
-      if (r.receiptKey) {
-        previewUrl = await getReceiptSignedUrl(r.receiptKey);
-      }
-      const { merchant, paymentMethod } = decodeMerchantAndPayment(r.merchant);
-      return {
-        id: r.id,
-        type: (r.type as 'INCOME' | 'EXPENSE') || 'EXPENSE',
-        amount: r.amount,
-        currency: (r.currency as CurrencyCode) || 'PEN',
-        category: r.category,
-        description: r.description || '',
-        merchant,
-        paymentMethod,
-        date: r.date,
-        createdAt: r.createdAt,
-        source: (r.source as TransactionItem['source']) || 'QUICK_FORM',
-        receiptKey: r.receiptKey || undefined,
-        receiptPreview: previewUrl,
-        syncedToAws: true,
-      };
-    })
-  );
-
+  const mapped = await Promise.all(records.map(mapCloudRecord));
   return mapped.sort((a, b) => b.date.localeCompare(a.date) || b.createdAt.localeCompare(a.createdAt));
 }
 
 export async function createCloudTransaction(tx: TransactionItem): Promise<TransactionItem> {
+  initAwsAmplify();
   const client = generateClient<Schema>();
   let receiptKey = tx.receiptKey;
 
@@ -274,6 +287,7 @@ export async function createCloudTransaction(tx: TransactionItem): Promise<Trans
 }
 
 export async function updateCloudTransaction(tx: TransactionItem): Promise<TransactionItem> {
+  initAwsAmplify();
   const client = generateClient<Schema>();
   const encodedMerchant = encodeMerchantWithPayment(tx.merchant, tx.paymentMethod);
 
@@ -304,6 +318,7 @@ export async function updateCloudTransaction(tx: TransactionItem): Promise<Trans
 }
 
 export async function deleteCloudTransaction(id: string): Promise<void> {
+  initAwsAmplify();
   const client = generateClient<Schema>();
   const { errors } = await client.models.Transaction.delete({ id });
   if (errors && errors.length > 0) {
@@ -311,15 +326,64 @@ export async function deleteCloudTransaction(id: string): Promise<void> {
   }
 }
 
+/**
+ * Sube todos los registros locales aún no sincronizados a AWS DynamoDB
+ * evitando duplicados y devuelve la lista unificada desde la nube.
+ */
 export async function syncPendingLocalToCloud(localItems: TransactionItem[]): Promise<TransactionItem[]> {
   const status = await getAwsStatus();
   if (!status.configured || !status.authenticated) return localItems;
 
+  const existingCloud = await fetchCloudTransactions();
+  const cloudSignatures = new Set(
+    existingCloud.map((c) => `${c.date}|${c.type}|${c.amount}|${c.category}|${c.description}`)
+  );
+
   const unsynced = localItems.filter((item) => !item.syncedToAws);
+  let uploadedAny = false;
+
   for (const item of unsynced) {
-    await createCloudTransaction(item);
+    const sig = `${item.date}|${item.type}|${item.amount}|${item.category}|${item.description}`;
+    if (!cloudSignatures.has(sig)) {
+      await createCloudTransaction(item);
+      cloudSignatures.add(sig);
+      uploadedAny = true;
+    }
   }
-  const cloudAll = await fetchCloudTransactions();
-  saveLocalTransactions(cloudAll);
-  return cloudAll;
+
+  const finalCloud = uploadedAny ? await fetchCloudTransactions() : existingCloud;
+  saveLocalTransactions(finalCloud);
+  return finalCloud;
+}
+
+/**
+ * Suscripción WebSocket en tiempo real de AWS AppSync:
+ * Cualquier ingreso o gasto creado, editado o borrado en el teléfono
+ * actualiza instantáneamente la laptop (y viceversa) sin recargar la página.
+ */
+export function subscribeToCloudChanges(onRemoteChange: () => void): () => void {
+  initAwsAmplify();
+  try {
+    const client = generateClient<Schema>();
+    const createSub = client.models.Transaction.onCreate().subscribe({
+      next: () => onRemoteChange(),
+      error: (e) => console.warn('AppSync onCreate sub:', e),
+    });
+    const updateSub = client.models.Transaction.onUpdate().subscribe({
+      next: () => onRemoteChange(),
+      error: (e) => console.warn('AppSync onUpdate sub:', e),
+    });
+    const deleteSub = client.models.Transaction.onDelete().subscribe({
+      next: () => onRemoteChange(),
+      error: (e) => console.warn('AppSync onDelete sub:', e),
+    });
+
+    return () => {
+      createSub.unsubscribe();
+      updateSub.unsubscribe();
+      deleteSub.unsubscribe();
+    };
+  } catch {
+    return () => {};
+  }
 }

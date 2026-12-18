@@ -1,11 +1,11 @@
-import { awsSignIn, awsSignOut, getAwsStatus } from './awsCloud';
+import { awsSignIn, awsSignOut, getAwsStatus, initAwsAmplify } from './awsCloud';
 
 const SALT = 'flujo_salt_2026_pe';
 const DEFAULT_EMAIL_HASH = 'af40571a6eaf40d81b7c59c68620a3df1d3a700db24b45acfefa353659f27dfa';
 const DEFAULT_AUTH_HASH = '447d28383e6a476ba2ee998e8522eb2dc7cf94475707e91bd13fcd6e7d6def23';
 
 const CUSTOM_AUTH_HASH_KEY = 'flujo_finanzas_custom_auth_hash_v1';
-const SESSION_PERSIST_KEY = 'flujo_finanzas_session_email_v1';
+const SESSION_PERSIST_KEY = 'flujo_finanzas_session_email_v2';
 
 export async function sha256Hex(text: string): Promise<string> {
   const encoder = new TextEncoder();
@@ -57,27 +57,41 @@ export async function verifyAndLogin(
     throw new Error('Ingresa tu correo y contraseña.');
   }
 
-  // 1. Si AWS Amplify Cognito está activo, autenticamos contra AWS Cognito
+  initAwsAmplify();
   const aws = await getAwsStatus();
+
   if (aws.configured) {
-    try {
-      await awsSignIn(cleanEmail, password);
+    // Si ya había una sesión previa en Cognito, verificamos si es el mismo usuario
+    if (aws.authenticated && aws.userEmail?.toLowerCase() === cleanEmail) {
       saveActiveSession(cleanEmail, remember);
       return { email: cleanEmail, viaAws: true };
-    } catch (awsErr) {
-      // Si aún no registró la cuenta en Cognito pero coincide con su acceso principal, permitimos acceso local
-      const localOk = await checkLocalHash(cleanEmail, password);
-      if (!localOk) {
-        throw awsErr instanceof Error
-          ? awsErr
-          : new Error('Correo o contraseña incorrectos.');
+    }
+    if (aws.authenticated) {
+      await awsSignOut().catch(() => {});
+    }
+
+    try {
+      const res = await awsSignIn(cleanEmail, password);
+      if (res.isSignedIn) {
+        saveActiveSession(cleanEmail, remember);
+        return { email: cleanEmail, viaAws: true };
       }
-      saveActiveSession(cleanEmail, remember);
-      return { email: cleanEmail, viaAws: false };
+    } catch (awsErr) {
+      // Si el usuario está temporalmente sin internet, permitimos entrada offline verificada con SHA-256
+      if (!navigator.onLine) {
+        const localOk = await checkLocalHash(cleanEmail, password);
+        if (localOk) {
+          saveActiveSession(cleanEmail, remember);
+          return { email: cleanEmail, viaAws: false };
+        }
+      }
+      throw awsErr instanceof Error
+        ? new Error('Correo o contraseña incorrectos en AWS Cloud.')
+        : new Error('No se pudo autenticar con AWS Cloud.');
     }
   }
 
-  // 2. Verificación criptográfica SHA-256 (sin exponer credenciales en texto plano en código)
+  // Modo 100% local (cuando no hay configuración AWS)
   const valid = await checkLocalHash(cleanEmail, password);
   if (!valid) {
     throw new Error('Correo o contraseña incorrectos.');

@@ -1,23 +1,20 @@
-import { useRef, useState } from 'react';
+import { useMemo, useRef, useState } from 'react';
 import {
-  Camera,
   Check,
   Cloud,
   Download,
   FileUp,
+  Image as ImageIcon,
   Loader2,
-  Mic,
   Pencil,
   Search,
   Smartphone,
   Trash2,
   X,
-  Zap,
 } from 'lucide-react';
 import {
   CATEGORIES,
   PAYMENT_METHODS,
-  type CaptureSource,
   type CurrencyCode,
   type PaymentMethod,
   type TransactionItem,
@@ -36,26 +33,26 @@ interface TransactionListProps {
   onImportBatch: (items: Omit<TransactionItem, 'id' | 'createdAt' | 'syncedToAws'>[]) => Promise<void>;
 }
 
-function sourceBadge(source: CaptureSource) {
-  if (source === 'VOICE_TEXT') {
-    return (
-      <span className="inline-flex items-center gap-1 rounded-md bg-purple-500/15 px-1.5 py-0.5 text-[10px] font-medium text-purple-300">
-        <Mic className="h-2.5 w-2.5" /> Voz/IA
-      </span>
-    );
-  }
-  if (source === 'RECEIPT_SCAN') {
-    return (
-      <span className="inline-flex items-center gap-1 rounded-md bg-sky-500/15 px-1.5 py-0.5 text-[10px] font-medium text-sky-300">
-        <Camera className="h-2.5 w-2.5" /> Boleta
-      </span>
-    );
-  }
-  return (
-    <span className="inline-flex items-center gap-1 rounded-md bg-slate-800 px-1.5 py-0.5 text-[10px] font-medium text-slate-400">
-      <Zap className="h-2.5 w-2.5" /> Rápido
-    </span>
-  );
+function formatDayGroupHeader(isoDate: string): string {
+  const today = todayIso();
+  if (isoDate === today) return 'Hoy';
+
+  const yest = new Date();
+  yest.setDate(yest.getDate() - 1);
+  const yestIso = new Date(yest.getTime() - yest.getTimezoneOffset() * 60_000)
+    .toISOString()
+    .slice(0, 10);
+  if (isoDate === yestIso) return 'Ayer';
+
+  const [y, m, d] = isoDate.split('-').map(Number);
+  if (!y || !m || !d) return isoDate;
+  const dateObj = new Date(y, m - 1, d);
+  const label = dateObj.toLocaleDateString('es-PE', {
+    weekday: 'short',
+    day: 'numeric',
+    month: 'short',
+  });
+  return label.charAt(0).toUpperCase() + label.slice(1);
 }
 
 export function TransactionList({
@@ -73,20 +70,41 @@ export function TransactionList({
   const [savingEdit, setSavingEdit] = useState(false);
   const csvInputRef = useRef<HTMLInputElement | null>(null);
 
-  const filtered = transactions.filter((t) => {
-    if (filterType !== 'ALL' && t.type !== filterType) return false;
-    if (filterPayment !== 'ALL' && t.paymentMethod !== filterPayment) return false;
-    if (searchQuery.trim()) {
-      const q = searchQuery.toLowerCase();
-      return (
-        t.description.toLowerCase().includes(q) ||
-        t.category.toLowerCase().includes(q) ||
-        (t.merchant && t.merchant.toLowerCase().includes(q)) ||
-        (t.paymentMethod && t.paymentMethod.toLowerCase().includes(q))
-      );
+  const filtered = useMemo(() => {
+    return transactions.filter((t) => {
+      if (filterType !== 'ALL' && t.type !== filterType) return false;
+      if (filterPayment !== 'ALL' && t.paymentMethod !== filterPayment) return false;
+      if (searchQuery.trim()) {
+        const q = searchQuery.toLowerCase();
+        return (
+          t.description.toLowerCase().includes(q) ||
+          t.category.toLowerCase().includes(q) ||
+          (t.merchant && t.merchant.toLowerCase().includes(q)) ||
+          (t.paymentMethod && t.paymentMethod.toLowerCase().includes(q))
+        );
+      }
+      return true;
+    });
+  }, [transactions, filterType, filterPayment, searchQuery]);
+
+  // Agrupar movimientos por fecha estilo Apple Wallet / Revolut
+  const groupedByDate = useMemo(() => {
+    const groups: { date: string; items: TransactionItem[]; netDay: number }[] = [];
+    const map = new Map<string, TransactionItem[]>();
+    for (const item of filtered) {
+      const list = map.get(item.date) || [];
+      list.push(item);
+      map.set(item.date, list);
     }
-    return true;
-  });
+    for (const [date, items] of map.entries()) {
+      const netDay = items.reduce(
+        (acc, t) => acc + (t.type === 'INCOME' ? t.amount : -t.amount),
+        0
+      );
+      groups.push({ date, items, netDay });
+    }
+    return groups.sort((a, b) => b.date.localeCompare(a.date));
+  }, [filtered]);
 
   function handleExportCsv() {
     if (filtered.length === 0) return;
@@ -117,7 +135,7 @@ export function TransactionList({
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = `flujo_movimientos_${todayIso()}.csv`;
+    a.download = `tufinanza_movimientos_${todayIso()}.csv`;
     a.click();
     URL.revokeObjectURL(url);
   }
@@ -136,7 +154,6 @@ export function TransactionList({
 
     const imported: Omit<TransactionItem, 'id' | 'createdAt' | 'syncedToAws'>[] = [];
     for (let i = 1; i < lines.length; i++) {
-      // Soportar comas respetando comillas básicas
       const cols = lines[i].match(/(".*?"|[^",]+)(?=\s*,|\s*$)/g)?.map((c) =>
         c.replace(/^"|"$/g, '').replace(/""/g, '"').trim()
       );
@@ -147,7 +164,6 @@ export function TransactionList({
       const type: TransactionType = isIncome ? 'INCOME' : 'EXPENSE';
       const category = cols[2] || (isIncome ? 'Otros Ingresos' : 'Otros Gastos');
 
-      // Detectar si tiene columna MedioPago (9 columnas) o formato anterior (8 columnas)
       const hasPmCol = cols.length >= 8 && !Number.isFinite(parseFloat(cols[5]));
       const rawPm = hasPmCol ? cols[3].toUpperCase() : '';
       const validPms = ['YAPE', 'PLIN', 'EFECTIVO', 'TARJETA', 'TRANSFERENCIA'];
@@ -191,7 +207,7 @@ export function TransactionList({
   }
 
   return (
-    <section className="rounded-3xl border border-slate-800/90 bg-slate-900/60 p-5 shadow-xl">
+    <section className="ios-card p-5 sm:p-6">
       <input
         ref={csvInputRef}
         type="file"
@@ -200,25 +216,28 @@ export function TransactionList({
         className="hidden"
       />
 
-      <div className="flex flex-wrap items-center justify-between gap-3 mb-3">
+      {/* Cabecera de Historial */}
+      <div className="flex flex-wrap items-center justify-between gap-3 mb-4">
         <div>
-          <h3 className="text-base font-bold text-white">Movimientos</h3>
-          <p className="text-xs text-slate-400">
-            {filtered.length} {filtered.length === 1 ? 'registro' : 'registros'}
+          <h3 className="text-[16px] font-extrabold tracking-[-0.02em] text-white">
+            Actividad
+          </h3>
+          <p className="text-xs text-slate-400 tabular-nums">
+            {filtered.length} {filtered.length === 1 ? 'movimiento' : 'movimientos'}
           </p>
         </div>
 
         <div className="flex items-center gap-1.5">
-          <div className="inline-flex rounded-xl bg-slate-950 p-1 border border-slate-800">
+          <div className="ios-segmented inline-flex">
             {(['ALL', 'INCOME', 'EXPENSE'] as const).map((f) => (
               <button
                 key={f}
                 type="button"
                 onClick={() => setFilterType(f)}
-                className={`px-2.5 py-1 text-xs font-medium rounded-lg transition cursor-pointer ${
+                className={`ios-press px-2.5 py-1 text-xs font-semibold rounded-xl cursor-pointer ${
                   filterType === f
-                    ? 'bg-slate-800 text-white'
-                    : 'text-slate-400 hover:text-slate-200'
+                    ? 'bg-white/[0.12] text-white shadow-sm'
+                    : 'text-slate-400 hover:text-white'
                 }`}
               >
                 {f === 'ALL' ? 'Todos' : f === 'INCOME' ? 'Ingresos' : 'Gastos'}
@@ -229,8 +248,8 @@ export function TransactionList({
           <button
             type="button"
             onClick={() => csvInputRef.current?.click()}
-            title="Importar desde archivo CSV"
-            className="flex h-8 w-8 items-center justify-center rounded-xl border border-slate-800 bg-slate-950 text-slate-300 hover:border-slate-700 hover:text-white cursor-pointer"
+            title="Importar CSV"
+            className="ios-press flex h-8 w-8 items-center justify-center rounded-xl border border-white/[0.08] bg-white/[0.04] text-slate-300 hover:bg-white/[0.09] hover:text-white cursor-pointer"
           >
             <FileUp className="h-4 w-4" />
           </button>
@@ -239,8 +258,8 @@ export function TransactionList({
             <button
               type="button"
               onClick={handleExportCsv}
-              title="Exportar a CSV / Excel"
-              className="flex h-8 w-8 items-center justify-center rounded-xl border border-slate-800 bg-slate-950 text-slate-300 hover:border-slate-700 hover:text-white cursor-pointer"
+              title="Exportar a Excel / CSV"
+              className="ios-press flex h-8 w-8 items-center justify-center rounded-xl border border-white/[0.08] bg-white/[0.04] text-slate-300 hover:bg-white/[0.09] hover:text-white cursor-pointer"
             >
               <Download className="h-4 w-4" />
             </button>
@@ -248,28 +267,28 @@ export function TransactionList({
         </div>
       </div>
 
-      {/* Filtro rápido por Medio de Pago */}
-      <div className="flex gap-1.5 overflow-x-auto pb-2 mb-3">
+      {/* Píldoras de filtro por Medio de Pago */}
+      <div className="flex gap-1.5 overflow-x-auto no-scrollbar pb-2 mb-3">
         <button
           type="button"
           onClick={() => setFilterPayment('ALL')}
-          className={`shrink-0 rounded-lg border px-2.5 py-1 text-[11px] font-medium transition cursor-pointer ${
+          className={`ios-press shrink-0 rounded-full border px-3 py-1 text-[11px] font-semibold cursor-pointer ${
             filterPayment === 'ALL'
-              ? 'border-emerald-500/40 bg-emerald-500/15 text-emerald-300'
-              : 'border-slate-800 bg-slate-950/60 text-slate-400 hover:text-slate-200'
+              ? 'border-white/20 bg-white text-slate-950'
+              : 'border-white/[0.07] bg-white/[0.03] text-slate-400 hover:text-white'
           }`}
         >
-          Todos los medios
+          Todos
         </button>
         {PAYMENT_METHODS.map((pm) => (
           <button
             key={pm.id}
             type="button"
             onClick={() => setFilterPayment(filterPayment === pm.id ? 'ALL' : pm.id)}
-            className={`shrink-0 inline-flex items-center gap-1 rounded-lg border px-2.5 py-1 text-[11px] font-medium transition cursor-pointer ${
+            className={`ios-press shrink-0 inline-flex items-center gap-1 rounded-full border px-3 py-1 text-[11px] font-semibold cursor-pointer ${
               filterPayment === pm.id
                 ? pm.badgeClass
-                : 'border-slate-800 bg-slate-950/60 text-slate-400 hover:text-slate-200'
+                : 'border-white/[0.07] bg-white/[0.03] text-slate-400 hover:text-white'
             }`}
           >
             <span>{pm.emoji}</span>
@@ -278,133 +297,161 @@ export function TransactionList({
         ))}
       </div>
 
-      {/* Buscador */}
-      <div className="relative mb-4">
+      {/* Barra de búsqueda estilo Spotlight iOS */}
+      <div className="relative mb-5">
         <Search className="absolute left-3.5 top-1/2 -translate-y-1/2 h-4 w-4 text-slate-500" />
         <input
           type="text"
-          placeholder="Buscar por concepto, categoría, comercio o Yape/Plin..."
+          placeholder="Buscar concepto, comercio o Yape..."
           value={searchQuery}
           onChange={(e) => setSearchQuery(e.target.value)}
-          className="w-full rounded-xl border border-slate-800 bg-slate-950/80 py-2.5 pl-10 pr-4 text-xs text-white placeholder:text-slate-500 focus:border-emerald-500 focus:outline-none"
+          className="w-full rounded-2xl ios-input py-2.5 pl-10 pr-4 text-[13px] text-white placeholder:text-slate-500"
         />
       </div>
 
-      {/* Lista */}
-      {filtered.length === 0 ? (
-        <div className="rounded-2xl border border-dashed border-slate-800 py-10 text-center">
-          <p className="text-sm font-medium text-slate-400">
-            Aún no hay movimientos en esta vista
+      {/* Lista Agrupada por Día estilo iOS Inset Grouped */}
+      {groupedByDate.length === 0 ? (
+        <div className="rounded-[22px] border border-dashed border-white/[0.08] bg-white/[0.015] py-12 text-center px-4">
+          <p className="text-sm font-semibold text-slate-300">
+            Sin movimientos registrados
           </p>
           <p className="mt-1 text-xs text-slate-500">
-            Registra un ingreso o gasto arriba con 1 toque, por voz o subiendo tu captura de Yape/boleta.
+            Usa un atajo de 1 toque, dicta por voz o sube tu captura de Yape/boleta.
           </p>
         </div>
       ) : (
-        <div className="space-y-2.5">
-          {filtered.map((item) => {
-            const cat = getCategoryMeta(item.category, item.type);
-            const pmMeta = getPaymentMethodMeta(item.paymentMethod);
-            const isIncome = item.type === 'INCOME';
-            return (
-              <div
-                key={item.id}
-                className="group flex items-center justify-between gap-3 rounded-2xl border border-slate-800/80 bg-slate-950/70 p-3.5 hover:border-slate-700/80 transition"
-              >
-                <div className="flex items-center gap-3 min-w-0">
-                  <div
-                    className={`flex h-11 w-11 shrink-0 items-center justify-center rounded-2xl border text-lg ${cat.color}`}
-                  >
-                    {cat.emoji}
-                  </div>
-                  <div className="min-w-0">
-                    <div className="flex items-center gap-1.5 flex-wrap">
-                      <p className="text-sm font-semibold text-white truncate">
-                        {item.description}
-                      </p>
-                      {pmMeta && (
-                        <span
-                          className={`inline-flex items-center gap-0.5 rounded-md border px-1.5 py-0.5 text-[10px] font-medium ${pmMeta.badgeClass}`}
+        <div className="space-y-5">
+          {groupedByDate.map((group) => (
+            <div key={group.date} className="space-y-2">
+              {/* Encabezado de Fecha + Subtotal neto del día */}
+              <div className="flex items-center justify-between px-1.5">
+                <span className="text-[11px] font-bold uppercase tracking-[0.08em] text-slate-400">
+                  {formatDayGroupHeader(group.date)}
+                </span>
+                <span
+                  className={`text-[11px] font-bold tabular-nums ${
+                    group.netDay >= 0 ? 'text-emerald-400/90' : 'text-slate-400'
+                  }`}
+                >
+                  {group.netDay >= 0 ? '+' : '−'}
+                  {formatMoney(Math.abs(group.netDay), currency)}
+                </span>
+              </div>
+
+              {/* Bloque agrupado iOS */}
+              <div className="overflow-hidden rounded-[22px] border border-white/[0.07] bg-black/30 divide-y divide-white/[0.05]">
+                {group.items.map((item) => {
+                  const cat = getCategoryMeta(item.category, item.type);
+                  const pmMeta = getPaymentMethodMeta(item.paymentMethod);
+                  const isIncome = item.type === 'INCOME';
+                  return (
+                    <div
+                      key={item.id}
+                      className="flex items-center justify-between gap-3 px-4 py-3.5 hover:bg-white/[0.03] transition"
+                    >
+                      <div className="flex items-center gap-3.5 min-w-0">
+                        <div
+                          className={`flex h-11 w-11 shrink-0 items-center justify-center rounded-[15px] border text-lg shadow-inner ${cat.color}`}
                         >
-                          {pmMeta.emoji} {pmMeta.label}
+                          {cat.emoji}
+                        </div>
+
+                        <div className="min-w-0">
+                          <p className="text-[14px] font-semibold text-white truncate leading-snug">
+                            {item.description}
+                          </p>
+                          <div className="mt-0.5 flex items-center gap-1.5 text-[11px] text-slate-400 flex-wrap">
+                            <span>{cat.label}</span>
+                            {pmMeta && (
+                              <>
+                                <span className="text-slate-600">•</span>
+                                <span className="inline-flex items-center gap-0.5 font-medium text-slate-300">
+                                  {pmMeta.emoji} {pmMeta.label}
+                                </span>
+                              </>
+                            )}
+                            <span className="text-slate-600">•</span>
+                            {item.syncedToAws ? (
+                              <span
+                                className="inline-flex items-center gap-0.5 text-emerald-400 font-medium"
+                                title="Sincronizado en AWS DynamoDB"
+                              >
+                                <Cloud className="h-3 w-3" /> Nube
+                              </span>
+                            ) : (
+                              <span
+                                className="inline-flex items-center gap-0.5 text-amber-300/80 font-medium"
+                                title="Pendiente de sincronizar con AWS"
+                              >
+                                <Smartphone className="h-3 w-3" /> Local
+                              </span>
+                            )}
+
+                            {item.receiptPreview && (
+                              <button
+                                type="button"
+                                onClick={() => setPreviewImg(item.receiptPreview!)}
+                                className="inline-flex items-center gap-0.5 text-sky-400 hover:underline font-semibold ml-1 cursor-pointer"
+                              >
+                                <ImageIcon className="h-3 w-3" /> Boleta
+                              </button>
+                            )}
+                          </div>
+                        </div>
+                      </div>
+
+                      <div className="flex items-center gap-1 shrink-0">
+                        <span
+                          className={`text-[15px] font-bold tracking-[-0.02em] tabular-nums mr-1.5 ${
+                            isIncome ? 'text-emerald-400' : 'text-white'
+                          }`}
+                        >
+                          {isIncome ? '+' : '−'}
+                          {formatMoney(item.amount, item.currency || currency)}
                         </span>
-                      )}
-                      {sourceBadge(item.source)}
-                    </div>
-                    <div className="mt-0.5 flex items-center gap-2 text-[11px] text-slate-400 flex-wrap">
-                      <span>{cat.label}</span>
-                      <span>•</span>
-                      <span>{item.date}</span>
-                      {item.syncedToAws ? (
-                        <span className="inline-flex items-center gap-1 text-emerald-400" title="Sincronizado en AWS DynamoDB">
-                          <Cloud className="h-3 w-3" /> AWS
-                        </span>
-                      ) : (
-                        <span className="inline-flex items-center gap-1 text-slate-500" title="Guardado en dispositivo">
-                          <Smartphone className="h-3 w-3" /> Local
-                        </span>
-                      )}
-                      {item.receiptPreview && (
                         <button
                           type="button"
-                          onClick={() => setPreviewImg(item.receiptPreview!)}
-                          className="text-sky-400 hover:underline font-medium cursor-pointer"
+                          onClick={() => setEditingTx({ ...item })}
+                          title="Editar"
+                          className="ios-press rounded-xl p-1.5 text-slate-500 hover:bg-white/[0.07] hover:text-white cursor-pointer"
                         >
-                          Ver comprobante
+                          <Pencil className="h-3.5 w-3.5" />
                         </button>
-                      )}
+                        <button
+                          type="button"
+                          onClick={() => onDelete(item.id)}
+                          title="Eliminar"
+                          className="ios-press rounded-xl p-1.5 text-slate-500 hover:bg-rose-500/15 hover:text-rose-400 cursor-pointer"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                        </button>
+                      </div>
                     </div>
-                  </div>
-                </div>
-
-                <div className="flex items-center gap-1.5 shrink-0">
-                  <span
-                    className={`text-sm sm:text-base font-bold mr-1 ${
-                      isIncome ? 'text-emerald-400' : 'text-rose-400'
-                    }`}
-                  >
-                    {isIncome ? '+' : '−'} {formatMoney(item.amount, item.currency || currency)}
-                  </span>
-                  <button
-                    type="button"
-                    onClick={() => setEditingTx({ ...item })}
-                    title="Editar movimiento"
-                    className="rounded-lg p-1.5 text-slate-500 hover:bg-slate-800 hover:text-emerald-400 transition cursor-pointer"
-                  >
-                    <Pencil className="h-3.5 w-3.5" />
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => onDelete(item.id)}
-                    title="Eliminar movimiento"
-                    className="rounded-lg p-1.5 text-slate-500 hover:bg-rose-500/15 hover:text-rose-400 transition cursor-pointer"
-                  >
-                    <Trash2 className="h-4 w-4" />
-                  </button>
-                </div>
+                  );
+                })}
               </div>
-            );
-          })}
+            </div>
+          ))}
         </div>
       )}
 
-      {/* Modal para Editar Movimiento */}
+      {/* Modal iOS Sheet para Editar Movimiento */}
       {editingTx && (
         <div
           onClick={() => setEditingTx(null)}
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-4 backdrop-blur-sm"
+          className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/75 p-3 sm:p-4 backdrop-blur-md"
         >
           <form
             onClick={(e) => e.stopPropagation()}
             onSubmit={handleSaveEdit}
-            className="w-full max-w-md rounded-3xl border border-slate-800 bg-slate-900 p-5 shadow-2xl space-y-4"
+            className="w-full max-w-md ios-card-hero p-6 space-y-4"
           >
             <div className="flex items-center justify-between">
-              <h4 className="text-sm font-bold text-white">Editar Movimiento</h4>
+              <h4 className="text-base font-extrabold text-white">Editar Movimiento</h4>
               <button
                 type="button"
                 onClick={() => setEditingTx(null)}
-                className="rounded-lg p-1 text-slate-400 hover:bg-slate-800 hover:text-white cursor-pointer"
+                className="rounded-full bg-white/[0.08] p-1.5 text-slate-300 hover:text-white cursor-pointer"
               >
                 <X className="h-4 w-4" />
               </button>
@@ -412,7 +459,7 @@ export function TransactionList({
 
             <div className="grid grid-cols-2 gap-2.5">
               <div>
-                <label className="block text-[11px] text-slate-400 mb-1">Tipo</label>
+                <label className="block text-[11px] font-semibold text-slate-400 mb-1">Tipo</label>
                 <select
                   value={editingTx.type}
                   onChange={(e) => {
@@ -420,15 +467,15 @@ export function TransactionList({
                     const firstCat = CATEGORIES.find((c) => c.type === nextType)!;
                     setEditingTx({ ...editingTx, type: nextType, category: firstCat.id });
                   }}
-                  className="w-full rounded-xl border border-slate-800 bg-slate-950 px-3 py-2 text-xs font-semibold text-white"
+                  className="w-full rounded-xl ios-input px-3 py-2.5 text-xs font-semibold text-white"
                 >
-                  <option value="EXPENSE">− Gasto</option>
-                  <option value="INCOME">+ Ingreso</option>
+                  <option value="EXPENSE" className="bg-slate-900">− Gasto</option>
+                  <option value="INCOME" className="bg-slate-900">+ Ingreso</option>
                 </select>
               </div>
 
               <div>
-                <label className="block text-[11px] text-slate-400 mb-1">
+                <label className="block text-[11px] font-semibold text-slate-400 mb-1">
                   Monto ({editingTx.currency})
                 </label>
                 <input
@@ -440,21 +487,21 @@ export function TransactionList({
                   onChange={(e) =>
                     setEditingTx({ ...editingTx, amount: parseFloat(e.target.value) || 0 })
                   }
-                  className="w-full rounded-xl border border-slate-800 bg-slate-950 px-3 py-2 text-xs font-bold text-white"
+                  className="w-full rounded-xl ios-input px-3 py-2.5 text-xs font-bold text-white tabular-nums"
                 />
               </div>
             </div>
 
             <div className="grid grid-cols-3 gap-2">
               <div>
-                <label className="block text-[11px] text-slate-400 mb-1">Categoría</label>
+                <label className="block text-[11px] font-semibold text-slate-400 mb-1">Categoría</label>
                 <select
                   value={editingTx.category}
                   onChange={(e) => setEditingTx({ ...editingTx, category: e.target.value })}
-                  className="w-full rounded-xl border border-slate-800 bg-slate-950 px-2.5 py-2 text-xs text-white"
+                  className="w-full rounded-xl ios-input px-2.5 py-2.5 text-xs text-white"
                 >
                   {CATEGORIES.filter((c) => c.type === editingTx.type).map((c) => (
-                    <option key={c.id} value={c.id}>
+                    <option key={c.id} value={c.id} className="bg-slate-900">
                       {c.emoji} {c.label}
                     </option>
                   ))}
@@ -462,7 +509,7 @@ export function TransactionList({
               </div>
 
               <div>
-                <label className="block text-[11px] text-slate-400 mb-1">Medio</label>
+                <label className="block text-[11px] font-semibold text-slate-400 mb-1">Medio</label>
                 <select
                   value={editingTx.paymentMethod || ''}
                   onChange={(e) =>
@@ -471,11 +518,11 @@ export function TransactionList({
                       paymentMethod: (e.target.value || undefined) as PaymentMethod | undefined,
                     })
                   }
-                  className="w-full rounded-xl border border-slate-800 bg-slate-950 px-2.5 py-2 text-xs text-white"
+                  className="w-full rounded-xl ios-input px-2.5 py-2.5 text-xs text-white"
                 >
-                  <option value="">Sin especificar</option>
+                  <option value="" className="bg-slate-900">Sin especificar</option>
                   {PAYMENT_METHODS.map((pm) => (
-                    <option key={pm.id} value={pm.id}>
+                    <option key={pm.id} value={pm.id} className="bg-slate-900">
                       {pm.emoji} {pm.label}
                     </option>
                   ))}
@@ -483,75 +530,75 @@ export function TransactionList({
               </div>
 
               <div>
-                <label className="block text-[11px] text-slate-400 mb-1">Fecha</label>
+                <label className="block text-[11px] font-semibold text-slate-400 mb-1">Fecha</label>
                 <input
                   type="date"
                   required
                   value={editingTx.date}
                   onChange={(e) => setEditingTx({ ...editingTx, date: e.target.value })}
-                  className="w-full rounded-xl border border-slate-800 bg-slate-950 px-2.5 py-2 text-xs text-white"
+                  className="w-full rounded-xl ios-input px-2.5 py-2.5 text-xs text-white tabular-nums"
                 />
               </div>
             </div>
 
             <div>
-              <label className="block text-[11px] text-slate-400 mb-1">Descripción</label>
+              <label className="block text-[11px] font-semibold text-slate-400 mb-1">Descripción</label>
               <input
                 type="text"
                 required
                 value={editingTx.description}
                 onChange={(e) => setEditingTx({ ...editingTx, description: e.target.value })}
-                className="w-full rounded-xl border border-slate-800 bg-slate-950 px-3 py-2 text-xs text-white"
+                className="w-full rounded-xl ios-input px-3.5 py-2.5 text-xs text-white"
               />
             </div>
 
-            <div className="flex justify-end gap-2 pt-1">
+            <div className="flex justify-end gap-2 pt-2">
               <button
                 type="button"
                 onClick={() => setEditingTx(null)}
-                className="rounded-xl border border-slate-800 px-4 py-2 text-xs font-medium text-slate-300 hover:bg-slate-800 cursor-pointer"
+                className="ios-press rounded-xl bg-white/[0.06] px-4 py-2.5 text-xs font-semibold text-slate-300 hover:text-white cursor-pointer"
               >
                 Cancelar
               </button>
               <button
                 type="submit"
                 disabled={savingEdit}
-                className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 px-4 py-2 text-xs font-bold text-slate-950 cursor-pointer"
+                className="ios-press inline-flex items-center gap-1.5 rounded-xl bg-emerald-400 hover:bg-emerald-300 px-5 py-2.5 text-xs font-bold text-slate-950 cursor-pointer"
               >
-                {savingEdit ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Check className="h-3.5 w-3.5" />}
-                Guardar cambios
+                {savingEdit ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Check className="h-3.5 w-3.5 stroke-[2.5]" />}
+                Guardar
               </button>
             </div>
           </form>
         </div>
       )}
 
-      {/* Modal vista previa de foto de ticket */}
+      {/* Visor de comprobante */}
       {previewImg && (
         <div
           onClick={() => setPreviewImg(null)}
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-4 backdrop-blur-sm"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/85 p-4 backdrop-blur-md"
         >
           <div
             onClick={(e) => e.stopPropagation()}
-            className="relative max-w-md w-full rounded-3xl border border-slate-800 bg-slate-900 p-4"
+            className="relative max-w-md w-full ios-card-hero p-4"
           >
             <div className="flex items-center justify-between mb-3">
-              <span className="text-xs font-semibold text-slate-300">
-                Comprobante adjunto
+              <span className="text-xs font-bold text-slate-200">
+                Comprobante guardado
               </span>
               <button
                 type="button"
                 onClick={() => setPreviewImg(null)}
-                className="rounded-lg p-1 text-slate-400 hover:bg-slate-800 hover:text-white cursor-pointer"
+                className="rounded-full bg-white/10 p-1.5 text-slate-300 hover:text-white cursor-pointer"
               >
                 <X className="h-4 w-4" />
               </button>
             </div>
             <img
               src={previewImg}
-              alt="Ticket completo"
-              className="max-h-[70vh] w-full rounded-2xl object-contain"
+              alt="Comprobante"
+              className="max-h-[72vh] w-full rounded-2xl object-contain"
             />
           </div>
         </div>
