@@ -8,6 +8,7 @@ import {
   Loader2,
   LogOut,
   PlusCircle,
+  Radar,
   RefreshCw,
   RotateCcw,
   Settings,
@@ -19,6 +20,7 @@ import {
   type PaymentMethod,
   type TransactionItem,
   type TransactionType,
+  formatShortDateEs,
   todayIso,
 } from './types/finance';
 import {
@@ -37,8 +39,10 @@ import {
 import { SummaryCards, formatMoney } from './components/SummaryCards';
 import { QuickCapturePanel } from './components/QuickCapturePanel';
 import { TransactionList } from './components/TransactionList';
+import { CashflowRadar, type NewScheduledPayload } from './components/CashflowRadar';
 import { CloudSettingsModal } from './components/CloudSettingsModal';
 import { LoginScreen } from './components/LoginScreen';
+import { advanceRecurrenceDate } from './services/cashflowEngine';
 import {
   clearActiveSession,
   getActiveSessionEmail,
@@ -58,7 +62,7 @@ interface ToastState {
   undoAction?: () => Promise<void>;
 }
 
-type MobileTab = 'SUMMARY' | 'CAPTURE' | 'ACTIVITY';
+type MobileTab = 'SUMMARY' | 'CAPTURE' | 'RADAR' | 'ACTIVITY';
 
 export default function App() {
   const [authChecking, setAuthChecking] = useState(true);
@@ -332,7 +336,23 @@ export default function App() {
       }
     }
 
-    showToast('Movimiento eliminado', async () => {
+    showToast(deletedItem.isScheduled ? 'Compromiso eliminado' : 'Movimiento eliminado', async () => {
+      if (deletedItem.isScheduled) {
+        await handleAddScheduledBatch([
+          {
+            type: deletedItem.type,
+            amount: deletedItem.amount,
+            currency: deletedItem.currency,
+            category: deletedItem.category,
+            description: deletedItem.description,
+            merchant: deletedItem.merchant,
+            paymentMethod: deletedItem.paymentMethod,
+            date: deletedItem.date,
+            recurrence: deletedItem.recurrence || 'ONCE',
+          },
+        ]);
+        return;
+      }
       await handleAddMovement({
         type: deletedItem.type,
         amount: deletedItem.amount,
@@ -379,10 +399,150 @@ export default function App() {
     }
   };
 
+  const handleAddScheduledBatch = async (batch: NewScheduledPayload[]) => {
+    const createdLocal: TransactionItem[] = batch.map((b) => ({
+      id: crypto.randomUUID(),
+      type: b.type,
+      amount: b.amount,
+      currency: b.currency,
+      category: b.category,
+      description: b.description,
+      merchant: b.merchant,
+      paymentMethod: b.paymentMethod,
+      date: b.date,
+      createdAt: new Date().toISOString(),
+      source: 'QUICK_FORM',
+      syncedToAws: false,
+      isScheduled: true,
+      recurrence: b.recurrence,
+    }));
+
+    const mergedLocal = [...createdLocal, ...transactions].sort(
+      (a, b) => b.date.localeCompare(a.date) || b.createdAt.localeCompare(a.createdAt)
+    );
+    setTransactions(mergedLocal);
+    saveLocalTransactions(mergedLocal);
+
+    showToast(
+      createdLocal.length > 1
+        ? `${createdLocal.length} cuotas agendadas en tu Radar`
+        : `Agendado para ${formatShortDateEs(createdLocal[0].date)}`
+    );
+
+    const liveStatus = await getAwsStatus();
+    setAwsStatus(liveStatus);
+    if (liveStatus.configured && liveStatus.authenticated) {
+      setSyncingNow(true);
+      try {
+        const synced = await syncPendingLocalToCloud(mergedLocal);
+        setTransactions(synced);
+      } catch (err) {
+        console.warn('Compromiso guardado local; se sincronizará con AWS al recuperar red:', err);
+      } finally {
+        setSyncingNow(false);
+      }
+    }
+  };
+
+  const handleSettleScheduled = async (item: TransactionItem) => {
+    const today = todayIso();
+    const isRecurring = Boolean(item.recurrence && item.recurrence !== 'ONCE');
+
+    if (isRecurring && item.recurrence) {
+      const nextDate = advanceRecurrenceDate(item.date, item.recurrence);
+      const advancedScheduled: TransactionItem = {
+        ...item,
+        date: nextDate,
+      };
+      const realizedTx: TransactionItem = {
+        id: crypto.randomUUID(),
+        type: item.type,
+        amount: item.amount,
+        currency: item.currency,
+        category: item.category,
+        description: item.description,
+        merchant: item.merchant,
+        paymentMethod: item.paymentMethod,
+        date: today,
+        createdAt: new Date().toISOString(),
+        source: 'QUICK_FORM',
+        syncedToAws: false,
+        isScheduled: false,
+      };
+
+      setTransactions((prev) => {
+        const nextList = [
+          realizedTx,
+          ...prev.map((t) => (t.id === item.id ? advancedScheduled : t)),
+        ].sort((a, b) => b.date.localeCompare(a.date) || b.createdAt.localeCompare(a.createdAt));
+        saveLocalTransactions(nextList);
+        return nextList;
+      });
+
+      const liveStatus = await getAwsStatus();
+      if (liveStatus.configured && liveStatus.authenticated) {
+        setSyncingNow(true);
+        try {
+          if (item.syncedToAws) {
+            await updateCloudTransaction(advancedScheduled);
+          }
+          const savedReal = await createCloudTransaction(realizedTx);
+          setTransactions((prev) => {
+            const updated = prev.map((t) => (t.id === realizedTx.id ? savedReal : t));
+            saveLocalTransactions(updated);
+            return updated;
+          });
+        } catch (err) {
+          console.warn('Error sincronizando ciclo ejecutado en AWS:', err);
+        } finally {
+          setSyncingNow(false);
+        }
+      }
+
+      showToast(
+        `${item.type === 'INCOME' ? 'Cobrado' : 'Pagado'} • Próximo: ${formatShortDateEs(nextDate)}`
+      );
+      return;
+    }
+
+    // Pago o ingreso único: se convierte directamente en movimiento real de hoy
+    const settledItem: TransactionItem = {
+      ...item,
+      date: today,
+      isScheduled: false,
+      recurrence: undefined,
+    };
+    await handleUpdateMovement(settledItem);
+    showToast(
+      item.type === 'INCOME'
+        ? `¡Cobrado! +${formatMoney(item.amount, item.currency)} sumado a tu saldo`
+        : `¡Pagado! −${formatMoney(item.amount, item.currency)} descontado de tu saldo`
+    );
+  };
+
+  const realTransactions = useMemo(
+    () => transactions.filter((t) => !t.isScheduled),
+    [transactions]
+  );
+
+  const scheduledItems = useMemo(
+    () => transactions.filter((t) => t.isScheduled),
+    [transactions]
+  );
+
+  const realTotalBalance = useMemo(
+    () =>
+      realTransactions.reduce(
+        (acc, t) => acc + (t.type === 'INCOME' ? t.amount : -t.amount),
+        0
+      ),
+    [realTransactions]
+  );
+
   const visibleTransactions = useMemo(() => {
-    if (periodMode === 'ALL') return transactions;
-    return transactions.filter((t) => t.date.startsWith(selectedMonth));
-  }, [transactions, periodMode, selectedMonth]);
+    if (periodMode === 'ALL') return realTransactions;
+    return realTransactions.filter((t) => t.date.startsWith(selectedMonth));
+  }, [realTransactions, periodMode, selectedMonth]);
 
   const unsyncedCount = useMemo(
     () => transactions.filter((t) => !t.syncedToAws).length,
@@ -497,7 +657,7 @@ export default function App() {
         >
           <SummaryCards
             transactions={visibleTransactions}
-            allTransactions={transactions}
+            allTransactions={realTransactions}
             currency={currency}
             onCurrencyChange={handleCurrencyChange}
             periodMode={periodMode}
@@ -579,6 +739,17 @@ export default function App() {
             )}
           </div>
 
+          <div className={mobileTab === 'RADAR' ? 'block' : 'hidden lg:block'}>
+            <CashflowRadar
+              realBalance={realTotalBalance}
+              scheduledItems={scheduledItems}
+              currency={currency}
+              onAddScheduledBatch={handleAddScheduledBatch}
+              onSettleScheduled={handleSettleScheduled}
+              onDeleteScheduled={handleDeleteMovement}
+            />
+          </div>
+
           <div className={mobileTab === 'ACTIVITY' ? 'block' : 'hidden lg:block'}>
             <TransactionList
               transactions={visibleTransactions}
@@ -615,7 +786,7 @@ export default function App() {
 
       {/* Barra Inferior Translúcida Estilo iPhone (UITabBar) solo en móvil/tablet vertical */}
       <nav className="lg:hidden fixed bottom-0 inset-x-0 z-30 safe-bottom-dock border-t border-white/[0.08] bg-[#090d15]/85 backdrop-blur-2xl">
-        <div className="mx-auto grid max-w-md grid-cols-3 px-4 py-2">
+        <div className="mx-auto grid max-w-md grid-cols-4 px-3 py-2">
           <button
             type="button"
             onClick={() => setMobileTab('SUMMARY')}
@@ -636,6 +807,24 @@ export default function App() {
           >
             <PlusCircle className="h-5 w-5" />
             <span className="text-[10px] font-bold">Registrar</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setMobileTab('RADAR')}
+            className={`ios-press relative flex flex-col items-center justify-center gap-1 py-1 cursor-pointer ${
+              mobileTab === 'RADAR' ? 'text-sky-400' : 'text-slate-400'
+            }`}
+          >
+            <div className="relative">
+              <Radar className="h-5 w-5" />
+              {scheduledItems.length > 0 && (
+                <span className="absolute -top-1 -right-2 flex h-4 min-w-[16px] items-center justify-center rounded-full bg-sky-400 px-1 text-[9px] font-extrabold text-slate-950">
+                  {scheduledItems.length}
+                </span>
+              )}
+            </div>
+            <span className="text-[10px] font-bold">Radar</span>
           </button>
 
           <button

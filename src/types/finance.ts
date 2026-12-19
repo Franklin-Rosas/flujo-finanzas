@@ -6,6 +6,15 @@ export type CurrencyCode = 'PEN' | 'USD' | 'MXN' | 'COP' | 'ARS' | 'CLP' | 'EUR'
 
 export type PaymentMethod = 'YAPE' | 'PLIN' | 'EFECTIVO' | 'TARJETA' | 'TRANSFERENCIA';
 
+export type RecurrenceType = 'ONCE' | 'WEEKLY' | 'BIWEEKLY' | 'MONTHLY';
+
+export const RECURRENCE_LABELS: Record<RecurrenceType, string> = {
+  ONCE: 'Único',
+  WEEKLY: 'Semanal',
+  BIWEEKLY: 'Quincenal',
+  MONTHLY: 'Mensual',
+};
+
 export interface CategoryOption {
   id: string;
   label: string;
@@ -47,6 +56,9 @@ export interface TransactionItem {
   receiptPreview?: string; // Data URL local o URL firmada S3
   receiptKey?: string; // Key en Amazon S3
   syncedToAws?: boolean;
+  /** true = compromiso futuro o ingreso esperado del Radar de Flujo (no afecta el saldo real hasta marcarlo como ejecutado) */
+  isScheduled?: boolean;
+  recurrence?: RecurrenceType;
 }
 
 export interface ParsedMovementDraft {
@@ -99,6 +111,7 @@ export const CATEGORIES: CategoryOption[] = [
   { id: 'Salud', label: 'Salud', emoji: '💊', type: 'EXPENSE', color: 'bg-rose-500/20 text-rose-300 border-rose-500/30', hex: '#fb7185' },
   { id: 'Ocio', label: 'Ocio', emoji: '🎬', type: 'EXPENSE', color: 'bg-purple-500/20 text-purple-300 border-purple-500/30', hex: '#c084fc' },
   { id: 'Suscripciones', label: 'Suscripciones', emoji: '📱', type: 'EXPENSE', color: 'bg-cyan-500/20 text-cyan-300 border-cyan-500/30', hex: '#22d3ee' },
+  { id: 'Deudas', label: 'Deudas', emoji: '🧾', type: 'EXPENSE', color: 'bg-red-500/20 text-red-300 border-red-500/30', hex: '#f87171' },
   { id: 'Otros Gastos', label: 'Otros Gastos', emoji: '📦', type: 'EXPENSE', color: 'bg-slate-500/20 text-slate-300 border-slate-500/30', hex: '#94a3b8' },
 
   // Ingresos
@@ -146,4 +159,53 @@ export function shiftMonth(yyyyMm: string, delta: number): string {
   const ny = d.getFullYear();
   const nm = String(d.getMonth() + 1).padStart(2, '0');
   return `${ny}-${nm}`;
+}
+
+export function parseIsoLocal(iso: string): Date {
+  const [y, m, d] = iso.split('-').map(Number);
+  return new Date(y, (m || 1) - 1, d || 1, 12, 0, 0, 0);
+}
+
+export function toIsoLocal(date: Date): string {
+  const y = date.getFullYear();
+  const m = String(date.getMonth() + 1).padStart(2, '0');
+  const d = String(date.getDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
+}
+
+export function addDaysIso(baseIso: string, days: number): string {
+  const d = parseIsoLocal(baseIso);
+  d.setDate(d.getDate() + days);
+  return toIsoLocal(d);
+}
+
+export function addMonthsIso(baseIso: string, months: number): string {
+  const d = parseIsoLocal(baseIso);
+  const targetDay = d.getDate();
+  d.setDate(1);
+  d.setMonth(d.getMonth() + months);
+  const maxDay = new Date(d.getFullYear(), d.getMonth() + 1, 0).getDate();
+  d.setDate(Math.min(targetDay, maxDay));
+  return toIsoLocal(d);
+}
+
+export function diffDaysIso(fromIso: string, toIso: string): number {
+  const a = parseIsoLocal(fromIso);
+  const b = parseIsoLocal(toIso);
+  return Math.round((b.getTime() - a.getTime()) / 86_400_000);
+}
+
+export function formatShortDateEs(iso: string): string {
+  const d = parseIsoLocal(iso);
+  return d.toLocaleDateString('es-PE', { day: 'numeric', month: 'short' });
+}
+
+export function formatLongDateEs(iso: string): string {
+  const d = parseIsoLocal(iso);
+  return d.toLocaleDateString('es-PE', {
+    weekday: 'short',
+    day: 'numeric',
+    month: 'short',
+    year: 'numeric',
+  });
 }

@@ -11,7 +11,7 @@ import { generateClient } from 'aws-amplify/data';
 import { uploadData, getUrl } from 'aws-amplify/storage';
 import type { Schema } from '../../amplify/data/resource';
 import bundledOutputs from '../amplify_outputs.json';
-import type { CurrencyCode, PaymentMethod, TransactionItem } from '../types/finance';
+import type { CurrencyCode, PaymentMethod, RecurrenceType, TransactionItem } from '../types/finance';
 
 const LOCAL_TX_KEY = 'flujo_finanzas_transactions_v1';
 const CUSTOM_AWS_CONFIG_KEY = 'flujo_finanzas_aws_outputs_v1';
@@ -26,29 +26,64 @@ export interface AwsStatus {
 }
 
 /**
- * Codifica y decodifica método de pago dentro del campo `merchant` de DynamoDB
- * (ej. "[PM:YAPE] Starbucks") para 100% compatibilidad inmediata con la tabla
- * Transaction desplegada en AWS us-east-2.
+ * Codifica y decodifica metadatos de método de pago y programación futura dentro del campo `merchant`
+ * de DynamoDB (ej. "[PLAN:MONTHLY] [PM:YAPE] Alquiler") para 100% compatibilidad inmediata con la
+ * tabla Transaction desplegada en AWS us-east-2 sin romper registros existentes.
  */
-function encodeMerchantWithPayment(merchant?: string, paymentMethod?: PaymentMethod): string | undefined {
-  const cleanMerchant = (merchant || '').replace(/^\[PM:[A-Z]+\]\s*/, '').trim();
-  if (!paymentMethod && !cleanMerchant) return undefined;
-  if (!paymentMethod) return cleanMerchant;
-  return cleanMerchant ? `[PM:${paymentMethod}] ${cleanMerchant}` : `[PM:${paymentMethod}]`;
+function encodeMerchantMetadata(
+  merchant?: string,
+  paymentMethod?: PaymentMethod,
+  isScheduled?: boolean,
+  recurrence?: RecurrenceType
+): string | undefined {
+  const cleanMerchant = (merchant || '')
+    .replace(/^\[PLAN:(ONCE|WEEKLY|BIWEEKLY|MONTHLY)\]\s*/, '')
+    .replace(/^\[PM:[A-Z]+\]\s*/, '')
+    .trim();
+
+  const parts: string[] = [];
+  if (isScheduled) {
+    parts.push(`[PLAN:${recurrence || 'ONCE'}]`);
+  }
+  if (paymentMethod) {
+    parts.push(`[PM:${paymentMethod}]`);
+  }
+  if (cleanMerchant) {
+    parts.push(cleanMerchant);
+  }
+  return parts.length > 0 ? parts.join(' ') : undefined;
 }
 
-function decodeMerchantAndPayment(rawMerchant?: string | null): {
+function decodeMerchantMetadata(rawMerchant?: string | null): {
   merchant?: string;
   paymentMethod?: PaymentMethod;
+  isScheduled?: boolean;
+  recurrence?: RecurrenceType;
 } {
   if (!rawMerchant) return {};
-  const match = rawMerchant.match(/^\[PM:(YAPE|PLIN|EFECTIVO|TARJETA|TRANSFERENCIA)\]\s*(.*)$/);
-  if (!match) {
-    return { merchant: rawMerchant };
+  let rest = rawMerchant.trim();
+  let isScheduled: boolean | undefined;
+  let recurrence: RecurrenceType | undefined;
+  let paymentMethod: PaymentMethod | undefined;
+
+  const planMatch = rest.match(/^\[PLAN:(ONCE|WEEKLY|BIWEEKLY|MONTHLY)\]\s*(.*)$/);
+  if (planMatch) {
+    isScheduled = true;
+    recurrence = planMatch[1] as RecurrenceType;
+    rest = planMatch[2].trim();
   }
+
+  const pmMatch = rest.match(/^\[PM:(YAPE|PLIN|EFECTIVO|TARJETA|TRANSFERENCIA)\]\s*(.*)$/);
+  if (pmMatch) {
+    paymentMethod = pmMatch[1] as PaymentMethod;
+    rest = pmMatch[2].trim();
+  }
+
   return {
-    paymentMethod: match[1] as PaymentMethod,
-    merchant: match[2] ? match[2].trim() : undefined,
+    merchant: rest || undefined,
+    paymentMethod,
+    isScheduled,
+    recurrence,
   };
 }
 
@@ -216,7 +251,7 @@ async function mapCloudRecord(r: Schema['Transaction']['type']): Promise<Transac
   if (r.receiptKey) {
     previewUrl = await getReceiptSignedUrl(r.receiptKey);
   }
-  const { merchant, paymentMethod } = decodeMerchantAndPayment(r.merchant);
+  const { merchant, paymentMethod, isScheduled, recurrence } = decodeMerchantMetadata(r.merchant);
   return {
     id: r.id,
     type: (r.type as 'INCOME' | 'EXPENSE') || 'EXPENSE',
@@ -232,6 +267,8 @@ async function mapCloudRecord(r: Schema['Transaction']['type']): Promise<Transac
     receiptKey: r.receiptKey || undefined,
     receiptPreview: previewUrl,
     syncedToAws: true,
+    isScheduled,
+    recurrence,
   };
 }
 
@@ -256,7 +293,12 @@ export async function createCloudTransaction(tx: TransactionItem): Promise<Trans
     receiptKey = await uploadReceiptToS3(tx.receiptPreview, `ticket_${tx.id}.jpg`);
   }
 
-  const encodedMerchant = encodeMerchantWithPayment(tx.merchant, tx.paymentMethod);
+  const encodedMerchant = encodeMerchantMetadata(
+    tx.merchant,
+    tx.paymentMethod,
+    tx.isScheduled,
+    tx.recurrence
+  );
 
   const { data: created, errors } = await client.models.Transaction.create({
     type: tx.type,
@@ -289,7 +331,12 @@ export async function createCloudTransaction(tx: TransactionItem): Promise<Trans
 export async function updateCloudTransaction(tx: TransactionItem): Promise<TransactionItem> {
   initAwsAmplify();
   const client = generateClient<Schema>();
-  const encodedMerchant = encodeMerchantWithPayment(tx.merchant, tx.paymentMethod);
+  const encodedMerchant = encodeMerchantMetadata(
+    tx.merchant,
+    tx.paymentMethod,
+    tx.isScheduled,
+    tx.recurrence
+  );
 
   const { data: updated, errors } = await client.models.Transaction.update({
     id: tx.id,
@@ -336,14 +383,16 @@ export async function syncPendingLocalToCloud(localItems: TransactionItem[]): Pr
 
   const existingCloud = await fetchCloudTransactions();
   const cloudSignatures = new Set(
-    existingCloud.map((c) => `${c.date}|${c.type}|${c.amount}|${c.category}|${c.description}`)
+    existingCloud.map(
+      (c) => `${c.isScheduled ? 'P' : 'R'}|${c.date}|${c.type}|${c.amount}|${c.category}|${c.description}`
+    )
   );
 
   const unsynced = localItems.filter((item) => !item.syncedToAws);
   let uploadedAny = false;
 
   for (const item of unsynced) {
-    const sig = `${item.date}|${item.type}|${item.amount}|${item.category}|${item.description}`;
+    const sig = `${item.isScheduled ? 'P' : 'R'}|${item.date}|${item.type}|${item.amount}|${item.category}|${item.description}`;
     if (!cloudSignatures.has(sig)) {
       await createCloudTransaction(item);
       cloudSignatures.add(sig);
